@@ -1,7 +1,7 @@
 // Builds data/leaderboard.json: every tracked or discovered wallet scored on its last 180 days of
 // pre-game sports bets. Public Polymarket endpoints only; no keys. Run in GitHub Actions.
 import fs from 'node:fs';
-import { CORE, UNCOPYABLE, classify } from '../cloudflare/roster.mjs';
+import { CORE, UNCOPYABLE, PROBATION, classify } from '../cloudflare/roster.mjs';
 import { walletRecord, rank, specialists, RULES, SPORT_RULES, POLICY } from './leaderboard-stats.mjs';
 
 const DATA = 'https://data-api.polymarket.com', GAMMA = 'https://gamma-api.polymarket.com';
@@ -123,7 +123,7 @@ const sharps = rank(records);
 // bettor was first listed in a sport so the record since then (the only part not used to pick them) can be reported.
 const LISTED = 'data/listed.json';
 let listedBefore = {}; try { const j = JSON.parse(fs.readFileSync(LISTED, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) listedBefore = j; } catch {}
-const spec = specialists(records.map((r) => ({ name: r.name, wallet: r.wallet, bets: r.bets, overall: r, medianStake: r.medianStake, lastBuyAt: r.lastBuyAt })), now, listedBefore);
+const spec = specialists(records.map((r) => ({ name: r.name, wallet: r.wallet, bets: r.bets, overall: r, medianStake: r.medianStake, lastBuyAt: r.lastBuyAt })), now, listedBefore, undefined, PROBATION);
 const round = (x, d = 4) => (Number.isFinite(x) ? +x.toFixed(d) : null);
 const tidySport = (x) => ({ rank: x.rank, games: x.games, wins: x.wins, winRate: round(x.winRate), avgPrice: round(x.avgPrice), edge: round(x.edge), roi: round(x.roi), adj: round(x.adj), credit: round(x.credit),
   proven: x.proven, cold: x.cold, since: { listedAt: x.since.listedAt, games: x.since.games, wins: x.since.wins, edge: round(x.since.edge), roi: round(x.since.roi) } });

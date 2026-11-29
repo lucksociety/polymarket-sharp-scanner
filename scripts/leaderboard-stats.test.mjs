@@ -83,3 +83,12 @@ test('the proven bar rises with the number of records that were screened to find
   assert.deepEqual(discoveries([0.001, 0.5], 0.2, 3000), [false, false]);
   assert.deepEqual(discoveries([0.00001, 0.5], 0.2, 3000), [true, false]);
 });
+test('a bettor on probation is listed but never proven from the record that got them picked', () => {
+  const r = rng(7), wallets = [];
+  for (let i = 0; i < 120; i++) { const bets = drawn(80, 0.5, 0.5, 'NBA', r); wallets.push({ name: 'luck' + i, wallet: '0x' + String(i).padStart(40, '0'), bets, overall: score(bets), medianStake: 100, lastBuyAt: now - day }); }
+  const sharpBets = drawn(400, 0.62, 0.5, 'NBA', r), w = '0x' + 'a'.repeat(40);
+  wallets.push({ name: 'real', wallet: w, bets: sharpBets, overall: score(sharpBets), medianStake: 250, lastBuyAt: now - day });
+  const free = specialists(wallets, now, {}, { ...SPORT_RULES, screened: 0 }).specialists.find((s) => s.name === 'real');
+  const held = specialists(wallets, now, {}, { ...SPORT_RULES, screened: 0 }, new Set([w])).specialists.find((s) => s.name === 'real');
+  assert.equal(free.sports.NBA.proven, true); assert.equal(held.sports.NBA.proven, false); assert.ok(held.sports.NBA.credit < free.sports.NBA.credit); assert.ok(held.sports.NBA.credit > 0);
+});
