@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [9]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,7 +28,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           NODE_OPTIONS: --max-old-space-size=12000
-        run: node research/api-probe.mjs && mkdir -p out && echo "{}" > out/census-${{ matrix.shard }}.json
+        run: FROM_DAYS_AGO=$(( (${{ matrix.shard }} + 1) * 30 )) TO_DAYS_AGO=$(( ${{ matrix.shard }} * 30 )) node research/census.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: census-${{ matrix.shard }}
@@ -36,7 +36,7 @@ jobs:
           retention-days: 7
   merge:
     needs: census
-    if: false
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:

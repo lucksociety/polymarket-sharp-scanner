@@ -49,10 +49,12 @@ await pool([...markets.values()].filter((m) => m.sport !== 'Non-sports'), 5, asy
       do { const j = await get(`${DATA}/v2/positions?condition=${m.condition}&limit=1000${status ? '&status=' + status : ''}${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`); rows.push(...(j.data || [])); cursor = j.pagination?.next_cursor; pages++; } while (cursor && pages < MAX_PAGES);
       if (cursor) { counts.truncated++; return; } }                                     // never use a partly read market: the order is by profit
     counts.markets++; counts.positions += rows.length;
-    const sides = new Map(); for (const r of rows) { const s = sides.get(r.proxy_wallet) || new Set(); s.add(r.outcome_index); sides.set(r.proxy_wallet, s); }
+    // A wallet that really bought both outcomes is hedged or making a market: leave it out of this game. Only real money counts here:
+    // redeeming a winning bet leaves an empty row on the other outcome, and counting that as "both sides" dropped every redeemed winner.
+    const sides = new Map(); for (const r of rows) { if (!(+r.avg_price * +r.total_size >= 5)) continue; const s = sides.get(r.proxy_wallet) || new Set(); s.add(r.outcome_index); sides.set(r.proxy_wallet, s); }
     for (const r of rows) {
       const price = +r.avg_price, size = +r.total_size, cost = price * size, t = r.first_entry_at * 1000;
-      if (!(price > 0 && price < 1) || !(cost >= MIN_COST) || !(r.outcome_index === 0 || r.outcome_index === 1) || !Number.isFinite(t) || t > m.game - EARLY_MS || sides.get(r.proxy_wallet).size !== 1) continue;
+      if (!(price > 0 && price < 1) || !(cost >= MIN_COST) || !(r.outcome_index === 0 || r.outcome_index === 1) || !Number.isFinite(t) || t > m.game - EARLY_MS || sides.get(r.proxy_wallet)?.size !== 1) continue;
       const w = String(r.proxy_wallet).toLowerCase(), k = w + '|' + m.sport + '|' + m.event, prev = best.get(k);
       if (!prev || prev[2] < cost) best.set(k, [price, m.pay[r.outcome_index], cost, m.game]);
       if (r.name && !names.has(w)) names.set(w, String(r.name).slice(0, 40));
