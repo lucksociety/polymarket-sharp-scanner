@@ -10,7 +10,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); let requests = 0;
 async function get(url, tries = 5) { for (let i = 0; ; i++) { requests++; try { const r = await fetch(url, { signal: AbortSignal.timeout(30000), headers: { Accept: 'application/json', 'User-Agent': 'LuckSociety-Polysharp/1.0 (probe)' } }); if (r.ok) return await r.json(); if (i >= tries - 1 || (r.status !== 429 && r.status < 500)) throw Error('HTTP ' + r.status); } catch (e) { if (i >= tries - 1 || /HTTP 4(?!29)/.test(e.message)) throw e; } await sleep(1500 * 2 ** i); } }
 async function pool(items, n, fn) { const out = new Array(items.length); let next = 0; await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); } })); return out; }
 const chunk = (xs, n) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
-const targets = JSON.parse(fs.readFileSync('data/census-targets.json', 'utf8')), wallets = [...new Set(targets.map((t) => t.wallet))];
+const TARGETS = process.env.TARGETS || 'data/census-targets.json', OUT = process.env.OUT || 'data/census-copy-price.json', MIN_Z = +process.env.MIN_ENTRY_Z || 0;
+const targets = JSON.parse(fs.readFileSync(TARGETS, 'utf8')), wallets = [...new Set(targets.map((t) => t.wallet))];
 async function trades(wallet) { const rows = []; let cursor = null; for (let i = 0; i < 40; i++) { const u = new URL(`${DATA}/v2/activity?user=${wallet}&type=TRADE&start=${start}&end=${end}&sort_direction=DESC&limit=1000`); if (cursor) u.searchParams.set('cursor', cursor); const page = await get(u.href); rows.push(...(page.data || [])); cursor = page.pagination?.next_cursor; if (!cursor) break; } return rows; }
 const per = new Map();
 await pool(wallets, 6, async (w) => {
@@ -36,7 +37,14 @@ for (const t of targets) {
 }
 const all = [...bets.values()].flat(), payouts = new Map();
 await pool(chunk([...new Set(all.map((b) => b.condition))], 20), 8, async (c) => { try { const r = await get(`${DATA}/v2/resolutions?condition=${c.join(',')}`); for (const x of r.data || []) if (x.status === 'resolved' && Array.isArray(x.payouts)) payouts.set(x.condition_id, x.payouts); } catch {} });
-console.log(`${all.length} early bets to re-price · ${requests} requests`);
+// Only records that already stand out at the bettor's own price are worth re-pricing.
+if (MIN_Z > 0) for (const t of targets) { const k = t.wallet + '|' + t.sport, bs = (bets.get(k) || []).map((b) => { const pay = payouts.get(b.condition)?.[b.outcomeIndex]; return { price: b.price, payout: pay === 1e6 ? 1 : pay === 0 ? 0 : null, stake: 1, gameAt: b.game, sport: b.sport }; }).filter((b) => b.payout !== null);
+  const s = score(bs); t.entryAll = s.games ? { games: s.games, wins: s.wins, avgPrice: +s.avgPrice.toFixed(4), edge: +s.edge.toFixed(4), se: +(s.se || 0).toFixed(4) } : { games: 0 };
+  const pp = Math.min(0.98, Math.max(0.02, s.avgPrice || 0.5)), z = s.games >= 25 ? s.edge / Math.max(s.se || 0, 0.7 * Math.sqrt(pp * (1 - pp) / s.games)) : -9; t.entryZ = +z.toFixed(2); if (z < MIN_Z) t.skipped = true; }
+const keep = new Set(targets.filter((t) => !t.skipped).map((t) => t.wallet + '|' + t.sport));
+for (const k of [...bets.keys()]) if (!keep.has(k)) bets.set(k, []);
+all.length = 0; all.push(...[...bets.values()].flat());
+console.log(`${targets.filter((t) => !t.skipped).length} of ${targets.length} records to re-price · ${all.length} early bets · ${requests} requests`);
 let shown = 0;
 const priceAt = async (token, asOfMs, notBeforeMs) => {
   try { const j = await get(`${DATA}/v2/prices-history?token_id=${token}&as_of=${Math.floor(asOfMs / 1000)}`, 3);
@@ -56,5 +64,5 @@ const out = targets.map((t) => { const bs = (bets.get(t.wallet + '|' + t.sport) 
   return { ...t, bets: bs.length, entry: sc((b) => b.price), after30: sc((b) => b.after?.price), after30fresh: sc((b) => (b.after && !b.after.stale ? b.after.price : null)), close: sc((b) => b.close?.price),
     entryOnPriced: sc((b) => (b.after?.price ? b.price : null)), moveAfter30: r4(mean(bs.filter((b) => b.after?.price).map((b) => b.after.price - b.price))), moveClose: r4(mean(bs.filter((b) => b.close?.price).map((b) => b.close.price - b.price))),
     staleShare: r4(bs.filter((b) => b.after?.price).length ? bs.filter((b) => b.after?.price && b.after.stale).length / bs.filter((b) => b.after?.price).length : null), medianStake: r4(bs.map((b) => b.stake).sort((a, b) => a - b)[bs.length >> 1]), ageMin: r4(mean(fresh.map((b) => b.after.ageMin))), res: both[0]?.after?.res ?? null }; });
-fs.writeFileSync('data/census-copy-price.json', JSON.stringify({ generatedAt: new Date(now).toISOString(), requests, cap: CAP, records: out }));
+fs.writeFileSync(OUT, JSON.stringify({ generatedAt: new Date(now).toISOString(), requests, cap: CAP, records: out }));
 for (const o of out.slice(0, 12)) console.log(JSON.stringify(o).slice(0, 700));

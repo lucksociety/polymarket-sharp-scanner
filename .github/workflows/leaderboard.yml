@@ -12,31 +12,7 @@ concurrency:
   group: census-probe
   cancel-in-progress: false
 jobs:
-  census:
-    runs-on: ubuntu-latest
-    timeout-minutes: 330
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Read every wallet's position in each finished game of this slice
-        env:
-          SHARD: ${{ matrix.shard }}
-          NODE_OPTIONS: --max-old-space-size=12000
-        run: FROM_DAYS_AGO=$(( (${{ matrix.shard }} + 1) * 30 )) TO_DAYS_AGO=$(( ${{ matrix.shard }} * 30 )) node research/census.mjs
-      - uses: actions/upload-artifact@v4
-        with:
-          name: census-${{ matrix.shard }}
-          path: out/census-${{ matrix.shard }}.json
-          retention-days: 7
-  merge:
-    needs: census
-    if: always()
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -44,20 +20,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: actions/download-artifact@v4
-        with:
-          path: out
-          pattern: census-*
-          merge-multiple: true
-      - run: node research/census-merge.mjs
-      - name: Re-price the shortlist at later market prices
+      - name: Score the wider candidate list from their own trades, then re-price the standouts
         env:
           NODE_OPTIONS: --max-old-space-size=10000
+          TARGETS: data/census-targets-2.json
+          OUT: data/census-copy-price-2.json
+          MIN_ENTRY_Z: '2'
         run: node research/copy-price.mjs
       - name: Save results on this branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/census.json data/census-targets.json data/census-copy-price.json
-          git diff --cached --quiet || git commit -m "census: results $(date -u +%Y-%m-%dT%H:%MZ)"
+          git add data/census-copy-price-2.json
+          git diff --cached --quiet || git commit -m "census: second verification $(date -u +%Y-%m-%dT%H:%MZ)"
           git pull --rebase --autostash origin "${{ github.ref_name }}" && git push
