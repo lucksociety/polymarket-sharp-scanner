@@ -194,3 +194,14 @@ test('incomplete scans and unexecutable ranked watchlist positions never publish
  const out=await h.finishScan({step:h.step,env:h.env,job:{source:'dashboard',receivedAt:now,options:validateOptions([])},runId:'partial-final',scan,traders:[{sharp:row.sharp}],watchlist:[row],bets:[],assessments:[],quotes:new Map(),historyCount:0,historyPending:0});
  assert.equal(out.watched,0);assert.equal(h.values.has(Scorecard.ledgerKey(now)),false);
 });
+
+test('scorecard recovers historical raw entry only from a matching immutable paper journal',async()=>{
+ const now=Date.now(),at=now-86400000,game=now-3600000,h=harness(async()=>({}));
+ const row={runId:'old-card',at,policy:'sharp-sport-v2',source:'discord',wallet:'w',trader:'T',sport:'NBA',asset:'a',conditionId:'c',outcomeIndex:0,game,gameKey:'g',allIn:.52};
+ h.values.set(Scorecard.ledgerKey(at),[row]);
+ h.values.set(journalKey(row.runId,at),{stage:'paper',policy:row.policy,preparedAt:at,entries:[{position:{wallet:'w',asset:'a'},quote:{quoteAt:at-1000},assessment:{execution:{known:true,filled:true,cost:50,shares:100,allIn:.52}}}]});
+ h.values.set(closeKey('a',game),{observedAt:game+60000,point:{price:.55,timestamp:game/1000-120,resolution_seconds:60}});
+ await h.scorecardJob({post:false},h.step,h.env);
+ const s=h.values.get(Scorecard.LATEST);assert.equal(s.closingPrice.meanRawClvPoints,5);assert.equal(s.closingPrice.meanNetClvPoints,3);
+ assert.equal(s.closingPrice.byRules['Nov 24 rules'].rawPriced,1);
+});

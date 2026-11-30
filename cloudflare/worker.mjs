@@ -252,6 +252,16 @@ async function scorecardJob(job,step,env){
  const entries=[];for(const key of months){const rows=await step.do('ledger-'+key.slice(-7),()=>env.CACHE.get(key,'json'));if(Array.isArray(rows))entries.push(...rows);}
  const gated=await step.do('scorecard-card-ledger',()=>cardGate(env,'entries',{since:now-100*86400000}));
  entries.splice(0,entries.length,...appendLedger(entries,gated.entries));
+ // Recover raw execution prices from immutable journals for older ledger rows. Never infer fees from a sport default.
+ const entryQuotes=await step.do('scorecard-entry-quotes',()=>env.CACHE.get('scorecard/v1/entry-quotes','json'))||{},runs=new Map();
+ for(const e of firstPerGame(entries).filter(e=>e.allIn!=null&&e.rawEntry==null&&!entryQuotes[cardId(e.runId,e)]).sort((a,b)=>b.at-a.at).slice(0,150)){
+  const key=journalKey(e.runId,e.at);
+  if(!runs.has(key))runs.set(key,await step.do('entry-journal-'+await digest(key),()=>env.CACHE.get(key,'json')));
+  const run=runs.get(key),row=run?.entries?.find(x=>x.position?.asset===e.asset&&x.position?.wallet===e.wallet),ex=row?.assessment?.execution;
+  if(run?.stage==='paper'&&run.policy===e.policy&&run.preparedAt===e.at&&ex?.known&&ex.filled&&ex.cost>0&&ex.shares>0&&Math.abs(ex.allIn-e.allIn)<1e-7)entryQuotes[cardId(e.runId,e)]={rawEntry:ex.cost/ex.shares,quoteAt:row.quote?.quoteAt??null};
+ }
+ for(const e of entries)if(e.rawEntry==null&&entryQuotes[cardId(e.runId,e)])Object.assign(e,entryQuotes[cardId(e.runId,e)]);
+ await step.do('save-entry-quotes',()=>env.CACHE.put('scorecard/v1/entry-quotes',JSON.stringify(entryQuotes)).then(()=>true));
  const results=await step.do('scorecard-results',()=>env.CACHE.get(RESULTS,'json'))||{};
  const need=[...new Set(firstPerGame(entries).filter(e=>e.game<now&&!results[e.conditionId]).map(e=>e.conditionId))].slice(0,150);
  let changed=false;
