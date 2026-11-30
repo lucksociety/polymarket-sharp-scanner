@@ -51,12 +51,12 @@ test('trust comes from the record in that sport only, and weighs luck, bet size,
  assert.equal(trust({conditionId:'c'},[]),null);assert.equal(postable({}),true);
 });
 test('cards are ordered by trust, not by bet size',()=>{
- const p={isGame:true,game:now+1e6,netShares:1,costKnown:true,costBook:1,conv:0,sharp:sharp()};
+ const p={isGame:true,game:now+1e6,netShares:1,costKnown:true,costBook:1,conv:0,sport:'NBA',sharp:sharp()};
  const out=selectWatchlist([{...p,eventSlug:'a',sizeMultiple:9,trust:{score:.02}},{...p,eventSlug:'b',sizeMultiple:1,trust:{score:.08}}],{now});
  assert.deepEqual(out.map(x=>x.eventSlug),['b','a']);
 });
 test('cards can be limited to the ones that are posted',()=>{
- const p={isGame:true,game:now+1e6,netShares:1,costKnown:true,costBook:1,conv:0,sharp:sharp()};
+ const p={isGame:true,game:now+1e6,netShares:1,costKnown:true,costBook:1,conv:0,sport:'NBA',sharp:sharp()};
  const rows=[{...p,eventSlug:'a',trust:{score:.02,tier:'Lean'}},{...p,eventSlug:'b',trust:{score:.01,tier:'Solid'}}];
  assert.deepEqual(selectWatchlist(rows,{now,keep:postable}).map(x=>x.eventSlug),['b']);assert.equal(selectWatchlist(rows,{now}).length,2);
 });
@@ -73,9 +73,9 @@ test('scorecard counts the first card per game, at the posted price, and leaves 
  assert.equal(s.bySource.Alerts.wins,1);assert.equal(s.bySize['2–3×'].bets,1);assert.equal(s.byTrust['Before trust ratings'].bets,3);assert.equal(s.byPrice['Price had moved up'].bets,1);assert.equal(s.byTier.Leading.bets,1);
  assert.equal(firstPerGame(entries).filter(e=>e.gameKey==='g1')[0].runId,'r1');
  assert.equal(s.byRules['Earlier rules'].bets,3);assert.equal(s.byBettor.T.bets,3);
- const mixed=summarize([row(1),row(2,{policy:'sharp-sport-v2'})],{c1:[1e6,0],c2:[0,1e6]},now);assert.equal(mixed.byRules['Current rules'].losses,1);assert.equal(mixed.byRules['Earlier rules'].wins,1);assert.match(scoreLine(mixed),/under the current rules: 0-1 .* earlier rules: 1-0/);assert.equal(mixed.byTier['Proven ✓'].bets,2);
+ const mixed=summarize([row(1),row(2,{policy:POLICY})],{c1:[1e6,0],c2:[0,1e6]},now);assert.equal(mixed.byRules['Current rules'].losses,1);assert.equal(mixed.byRules['Earlier rules'].wins,1);assert.match(scoreLine(mixed),/under the current rules: 0-1 .* earlier rules: 1-0/);assert.equal(mixed.byTier['Proven ✓'].bets,2);
  assert.equal(appendLedger([row(1)],[row(1),row(2)]).length,2);assert.equal(appendLedger(null,[row(1)]).length,1);
- assert.match(scoreLine(s),/Paper record since .*: 2-1 · \+\$\d+\.\d\d per \$100 · 1 pending/);assert.equal(scoreLine({overall:{bets:0,pending:0}}),null);assert.equal(scoreLine(null),null);
+ assert.match(scoreLine(s),/Current rules: no cards yet · prior paper record: 2-1 · \+\$\d+\.\d\d per \$100 · 1 pending/);assert.equal(scoreLine({overall:{bets:0,pending:0}}),null);assert.equal(scoreLine(null),null);
  const pay=scorecardPayload(s);assert.equal(JSON.stringify(pay).includes('@everyone'),false);assert.ok(pay.embeds[0].fields.every(f=>f.value.length<=1024&&f.value.length>0));assert.deepEqual(pay.allowed_mentions,{parse:[]});
 });
 test('alert route is bounded and the scorecard route exposes aggregates only',async()=>{
@@ -93,7 +93,7 @@ test('ledger rows carry the bettor\'s rank and proven flag in that sport, under 
  assert.equal(POLICY,CURRENT);
  const pos={wallet:W(1),trader:'S',sport:'NBA',asset:'a',conditionId:'c',outcomeIndex:0,game:now+1,sharp:sharp({sports:{NBA:rec({rank:4,proven:true})}}),trust:{tier:'High',estWin:.6}};
  const [r]=ledgerEntries({runId:'r',preparedAt:now,policy:POLICY,source:'alert',entries:[{kind:'watchlist',position:pos}]});
- assert.equal(r.rank,4);assert.equal(r.proven,true);assert.equal(r.policy,'sharp-sport-v2');
+ assert.equal(r.rank,4);assert.equal(r.proven,true);assert.equal(r.policy,'timely-cards-v3');
  const [o]=ledgerEntries({runId:'r',preparedAt:now,entries:[{kind:'watchlist',position:{...pos,sharp:{rank:9,proven:false}}}]});assert.equal(o.rank,9);assert.equal(o.proven,false);
 });
 import {bigEnough,sharpFloor,SHARP} from './scanner.mjs';

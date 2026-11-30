@@ -1,19 +1,21 @@
+import * as Policy from './policy.mjs';
+import {memoryGate} from './test-card-gate.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {compactWalletPage,pool,validateOptions,rankUnique,assessOne,CORE,roster,collect,postable,fitResult} from './scanner.mjs';
+import {compactWalletPage,pool,validateOptions,rankUnique,assessOne,CORE,roster,collect,postable,fitResult,alertFlow,timelyQuote} from './scanner.mjs';
 import E from '../engine.js';
 import {convictionReport} from './discord.mjs';
 import {scanReport} from './scan-report.mjs';
 import {selectWatchlist,freezeRun,putPrepared,journalKey,publicationKey,settlementKey,closeKey} from './journal.mjs';
 import * as Scorecard from './scorecard.mjs';
-const source=(await readFile(new URL('./worker.mjs',import.meta.url),'utf8')).replace(/^import .*;\n/gm,'').replace('export default {fetch:handle,scheduled};','').replace('export class PolysharpWorkflow','class PolysharpWorkflow');
+const source=(await readFile(new URL('./worker.mjs',import.meta.url),'utf8')).replace(/^import .*;\n/gm,'').replace('export {CardGate};','').replace('export default {fetch:handle,scheduled};','').replace('export class PolysharpWorkflow','class PolysharpWorkflow');
 function harness(readPublic,fetchWallet=async()=>({positions:[],activity:[]}),deps={}){
  const values=new Map(),created=[],sleeps=[];
- const env={CACHE:{get:async k=>values.has(k)?values.get(k):null,put:async(k,v)=>values.set(k,JSON.parse(v))},SCANS:{create:async x=>{created.push(x);return{};},createBatch:async x=>{created.push(...x);for(const j of x)if(j.params?.kind==='wallet')values.set('result/'+j.id,{ok:true,value:{positions:[],activity:[]}});return[];}}};
+ const env={CARDS:memoryGate(),CACHE:{get:async k=>values.has(k)?values.get(k):null,put:async(k,v)=>values.set(k,JSON.parse(v))},SCANS:{create:async x=>{created.push(x);return{};},createBatch:async x=>{created.push(...x);for(const j of x)if(j.params?.kind==='wallet')values.set('result/'+j.id,{ok:true,value:{positions:[],activity:[]}});else if(j.params?.kind==='quote')values.set('result/'+j.id,{ok:true,value:{quoteAt:Date.now(),book:{timestamp:Date.now(),asks:[{price:'0.5',size:'100000'}],bids:[{price:'0.49',size:'100000'}]},info:{fd:{r:0,e:1},mos:1}}});return[];}}};
  const step={do:async(_n,options,fn)=>(fn||options)(),sleep:async(n,d)=>{sleeps.push([n,d]);},sleepUntil:async(n,d)=>{sleeps.push([n,d]);}};
- deps={rankUnique,assessOne,scanReport,selectWatchlist,postable,fitResult,freezeRun,putPrepared,journalKey,publicationKey,settlementKey,closeKey,...Scorecard,...deps};
- const funcs=new Function('WorkflowEntrypoint','readPublic','fetchWallet','compactWalletPage','deps','const {E,roster,collect,pool,convictionReport,editReply,postable,fitResult,rankUnique,assessOne,scanReport,selectWatchlist,freezeRun,putPrepared,journalKey,publicationKey,settlementKey,closeKey,LATEST,RESULTS,LEDGER,ledgerKey,alertKey,ledgerEntries,appendLedger,firstPerGame,summarize,scorecardPayload}=deps;'+source+';return {historyGet,launchBatch,result,PolysharpWorkflow,observeMarket,finishScan,scorecardJob,scheduled};')(class{},readPublic,fetchWallet,compactWalletPage,deps);
+ deps={...Policy,alertFlow,timelyQuote,validateOptions,rankUnique,assessOne,scanReport,selectWatchlist,postable,fitResult,freezeRun,putPrepared,journalKey,publicationKey,settlementKey,closeKey,...Scorecard,...deps};
+ const funcs=new Function('WorkflowEntrypoint','readPublic','fetchWallet','compactWalletPage','deps','const {POLICY,REVIEW_AFTER,RULES,cardGate,cardId,cardDay,alertFlow,timelyQuote,validateOptions,E,roster,collect,pool,convictionReport,editReply,postable,fitResult,rankUnique,assessOne,scanReport,selectWatchlist,freezeRun,putPrepared,journalKey,publicationKey,settlementKey,closeKey,LATEST,RESULTS,LEDGER,ledgerKey,alertKey,ledgerEntries,appendLedger,firstPerGame,summarize,scorecardPayload}=deps;'+source+';return {historyGet,launchBatch,result,PolysharpWorkflow,observeMarket,finishScan,scorecardJob,scheduled};')(class{},readPublic,fetchWallet,compactWalletPage,deps);
  return{...funcs,env,step,values,created,sleeps};
 }
 test('history resumes beyond one Free-plan request budget without publishing a truncated cohort',async()=>{
@@ -49,7 +51,7 @@ test('large wallets continue across jobs and publish only the completed result',
 });
 
 test('default Workflow journals watched positions without promoting unverified wallets',async()=>{
- const now=Date.now(),p={wallet:'a',trader:'A',conditionId:'market',outcomeIndex:0,outcome:'Yes',title:'Test game',eventSlug:'test',sport:'NBA',isGame:true,game:now+3600000,netShares:10000,costKnown:true,costBook:100000,conv:.25,remainingCost:25000,currentValue:10000,curPrice:.5};
+ const now=Date.now(),p={wallet:'a',trader:'A',asset:'fixture-token',conditionId:'market',outcomeIndex:0,outcome:'Yes',title:'Test game',eventSlug:'test',sport:'NBA',isGame:true,game:now+3600000,netShares:10000,costKnown:true,costBook:100000,conv:.25,remainingCost:25000,currentValue:10000,curPrice:.5};
  const rows=[p,{...p,wallet:'b',trader:'B',conv:.3,remainingCost:30000}],sent=[];
  const h=harness(async()=>{throw Error('Default should not need historical/quote calls');},undefined,{E,pool,convictionReport,roster:async()=>rows.map(p=>({wallet:p.wallet,name:p.trader})),collect:async()=>({positions:rows,candidates:rows,scannedWallets:2,complete:true,warnings:[]}),editReply:async(_job,payload)=>{sent.push(payload);return{delivered:true};}});
  const w=new h.PolysharpWorkflow();w.env=h.env;const result=await w.run({instanceId:'test-scan',payload:{receivedAt:now,options:validateOptions([])}},h.step);
@@ -57,7 +59,7 @@ test('default Workflow journals watched positions without promoting unverified w
 });
 
 test('dashboard-triggered Workflow sends one paper report and saves its audit receipt',async()=>{
- const now=Date.now(),p={wallet:'a',trader:'A',conditionId:'market',outcomeIndex:0,outcome:'Yes',title:'Test game',eventSlug:'test',sport:'NHL',isGame:true,game:now+3600000,netShares:10000,costKnown:true,costBook:100000,conv:.25,remainingCost:25000,currentValue:10000,curPrice:.5};
+ const now=Date.now(),p={wallet:'a',trader:'A',asset:'fixture-token',conditionId:'market',outcomeIndex:0,outcome:'Yes',title:'Test game',eventSlug:'test',sport:'NHL',isGame:true,game:now+3600000,netShares:10000,costKnown:true,costBook:100000,conv:.25,remainingCost:25000,currentValue:10000,curPrice:.5};
  const sent=[];const h=harness(async()=>{throw Error('no public calls expected');},undefined,{E,pool,convictionReport,roster:async()=>[{wallet:'a',name:'A'}],collect:async()=>({positions:[p],candidates:[p],scannedWallets:1,complete:true,warnings:[]}),editReply:async(job,payload)=>{sent.push([job.source,payload]);return{delivered:true};}});
  const w=new h.PolysharpWorkflow();w.env=h.env;const result=await w.run({instanceId:'dash-1',payload:{source:'dashboard',webhook:'https://discord.com/api/webhooks/1/x',receivedAt:now,options:validateOptions([])}},h.step);
  assert.equal(result.mode,'paper');assert.equal(sent.length,1);assert.equal(sent[0][0],'dashboard');assert.match(sent[0][1].embeds[2].title,/not recommendations/);assert.equal(result.receiptSaved,true);
@@ -97,9 +99,9 @@ test('Cloudflare-generated long parent IDs never exceed child instance ID limits
  const now=Date.now(),h=harness(async()=>({}),undefined,{E,pool,roster,collect,editReply:async()=>({delivered:true})}),w=new h.PolysharpWorkflow();w.env=h.env;const output=await w.run({instanceId:'cf_'+'a'.repeat(64),payload:{source:'verification',receivedAt:now,options:validateOptions([])}},h.step);const jobs=h.created.filter(j=>j.params.kind==='wallet');assert.equal(output.complete,true);assert.equal(jobs.length,CORE.length);assert.ok(jobs.every(j=>j.id.length<=100));assert.equal(new Set(jobs.map(j=>j.id)).size,CORE.length);
 });
 
-const sharpRow=(i,o={})=>({rank:i,name:'S'+i,wallet:'0x'+String(i).padStart(40,'0'),proven:true,games:100,wins:60,losses:40,winRate:.6,avgPrice:.5,edge:.09,medianStake:500,bySport:{NBA:{games:40,wins:26,winRate:.65,edge:.1}},...o});
+const sharpRow=(i,o={})=>({rank:i,name:'S'+i,wallet:'0x'+String(i).padStart(40,'0'),proven:true,games:100,wins:60,losses:40,winRate:.6,avgPrice:.5,edge:.09,medianStake:500,sports:{NBA:{rank:i,proven:true,games:40,wins:26,winRate:.65,avgPrice:.5,edge:.1,credit:.05}},...o});
 const sharpPos=(i,o={})=>({wallet:'0x'+String(i).padStart(40,'0'),trader:'S'+i,asset:'asset'+i,conditionId:'0x'+'c'.repeat(63)+i,outcomeIndex:0,outcome:'Yes',title:'Game '+i,eventSlug:'nba-game-'+i,sport:'NBA',sportFit:'strong',isGame:true,game:Date.now()+3600000,netShares:1000,costKnown:true,costBook:1e6,conv:.01,remainingCost:2500,currentValue:2600,curPrice:.52,avgPrice:.5,sizeMultiple:5,sharp:sharpRow(i),trust:{score:.1,estWin:.62,tier:'High',with:0,against:0,alert:true},lastEvent:Math.floor(Date.now()/1000)-600,...o});
-const alertHarness=(rows,sent)=>harness(async()=>{throw Error('no public calls expected');},undefined,{E,pool,convictionReport,roster:async()=>rows.map(p=>({wallet:p.wallet,name:p.trader,sharp:p.sharp})),collect:async()=>({positions:rows,candidates:rows,scannedWallets:rows.length,complete:true,warnings:[]}),editReply:async(job,payload)=>{sent.push([job.source,payload]);return{delivered:true};}});
+const alertHarness=(rows,sent)=>harness(async()=>{throw Error('no public calls expected');},undefined,{E,pool,convictionReport,roster:async()=>rows.map(p=>({wallet:p.wallet,name:p.trader,sharp:p.sharp})),collect:async()=>({positions:rows,candidates:rows,activities:Object.fromEntries(rows.map(p=>[p.wallet,[{token_id:p.asset,type:'TRADE',side:'BUY',timestamp:p.lastEvent,price:.5,size:1000}]])),scannedWallets:rows.length,complete:true,warnings:[]}),editReply:async(job,payload)=>{sent.push([job.source,payload]);return{delivered:true};}});
 const alertJob=now=>({source:'alert',webhook:'https://discord.com/api/webhooks/1/x',receivedAt:now,options:{...validateOptions([]),limit:10}});
 
 test('alert scan posts only new, recently traded cards, records them in the ledger and never repeats them',async()=>{
@@ -154,4 +156,41 @@ test('scorecard job settles posted cards from saved results, stores the summary 
  const created=[];await h.scheduled({scheduledTime:Date.UTC(2026,10,23,13,23)},{SCANS:{create:async x=>created.push(x)}});
  assert.equal(created[0].id,'scorecard-2026-11-23');assert.equal(created[0].params.post,true);
  await h.scheduled({scheduledTime:Date.UTC(2026,10,24,13,23)},{SCANS:{create:async x=>created.push(x)}});assert.equal(created[1].params.post,false);
+});
+
+test('15-minute timer bypasses the public daily budget and launches only one bucket per tick',async()=>{
+ const h=harness(async()=>({}));h.env.DASHBOARD_WEBHOOK_URL='https://discord.com/api/webhooks/1/abc';
+ const at=Date.UTC(2026,10,30,18,15);h.values.set('alert-budget/2026-11-30',16);
+ await h.scheduled({cron:'*/15 * * * *',scheduledTime:at},h.env);
+ const job=h.created[0];assert.equal(job.id,'alert-'+Math.floor(at/900000));assert.equal(job.params.receivedAt,at);assert.equal(job.params.source,'alert');assert.equal(job.params.options.limit,10);assert.equal(h.values.get('watcher/v1/tick').queued,true);
+ h.env.SCANS.create=async()=>{throw Error('duplicate');};h.env.SCANS.get=async id=>({status:async()=>({status:'running'})});
+ await h.scheduled({cron:'*/15 * * * *',scheduledTime:at},h.env);assert.equal(h.values.get('watcher/v1/tick').queued,true);assert.equal(h.created.length,1);
+ h.env.SCANS.get=async()=>{throw Error('unavailable');};
+ await h.scheduled({cron:'*/15 * * * *',scheduledTime:at+900000},h.env);assert.equal(h.values.get('watcher/v1/tick').queued,false);
+});
+
+test('two-card gate is shared across manual scans and alerts in the full Workflow path',async()=>{
+ const now=Date.now(),sent=[],row=sharpPos(1),h=alertHarness([row],sent),w=new h.PolysharpWorkflow();w.env=h.env;
+ const manual={source:'dashboard',webhook:'https://discord.com/api/webhooks/1/x',receivedAt:now,options:validateOptions([])};
+ await w.run({instanceId:'one',payload:manual},h.step);
+ await w.run({instanceId:'two',payload:manual},h.step);
+ assert.equal(h.values.get(Scorecard.ledgerKey(now)).length,2);
+ const out=await w.run({instanceId:'three',payload:alertJob(now)},h.step);
+ assert.equal(out.published,0);assert.equal(sent.length,2);assert.ok(h.values.has('watcher/v1/completed'));
+});
+
+test('failed card gate does not send a card and verification consumes no quota',async()=>{
+ const now=Date.now(),sent=[],row=sharpPos(1),h=alertHarness([row],sent),w=new h.PolysharpWorkflow();w.env=h.env;
+ h.env.CARDS=null;
+ const result=await w.run({instanceId:'no-gate',payload:{source:'dashboard',receivedAt:now,options:validateOptions([])}},h.step);
+ assert.equal(result.incomplete,true);assert.equal(sent.length,1);assert.equal(sent[0][1].embeds.length,0);
+ sent.length=0;
+ const checked=await w.run({instanceId:'verify-no-gate',payload:{source:'verification',receivedAt:now,options:validateOptions([])}},h.step);
+ assert.equal(checked.verification,true);assert.equal(checked.watched,1);assert.equal(sent.length,0);
+});
+
+test('incomplete scans and unexecutable ranked watchlist positions never publish cards',async()=>{
+ const now=Date.now(),row=sharpPos(1),sent=[],h=alertHarness([row],sent),scan={positions:[row],candidates:[row],scannedWallets:1,complete:false,warnings:['partial'],asOf:now};
+ const out=await h.finishScan({step:h.step,env:h.env,job:{source:'dashboard',receivedAt:now,options:validateOptions([])},runId:'partial-final',scan,traders:[{sharp:row.sharp}],watchlist:[row],bets:[],assessments:[],quotes:new Map(),historyCount:0,historyPending:0});
+ assert.equal(out.watched,0);assert.equal(h.values.has(Scorecard.ledgerKey(now)),false);
 });

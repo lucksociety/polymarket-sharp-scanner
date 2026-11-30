@@ -1,17 +1,36 @@
+import {POLICY,REVIEW_AFTER,RULES,cardGate,cardId,cardDay} from './policy.mjs';
+import {CardGate} from './card-gate.mjs';
+export {CardGate};
 import {WorkflowEntrypoint} from 'cloudflare:workers';
 import E from '../engine.js';
 import {scanReport} from './scan-report.mjs';
 import {selectWatchlist,freezeRun,putPrepared,journalKey,publicationKey,settlementKey,closeKey} from './journal.mjs';
 import {handle,report,convictionReport,predictionsReport,editReply} from './discord.mjs';
-import {CORE,roster,collect,quote,assessOne,rankUnique,readPublic,buildHistory,pool,fetchWallet,compactWalletPage,postable,fitResult} from './scanner.mjs';
+import {CORE,roster,collect,quote,assessOne,rankUnique,readPublic,buildHistory,pool,fetchWallet,compactWalletPage,postable,fitResult,alertFlow,timelyQuote,validateOptions} from './scanner.mjs';
 
 import {predictionsRoster,fetchPredictionsWallet,rankPredictions} from './predictions.mjs';
 import {LATEST,RESULTS,LEDGER,ledgerKey,alertKey,ledgerEntries,appendLedger,firstPerGame,summarize,scorecardPayload} from './scorecard.mjs';
 
-// Daily: refresh the scorecard. Mondays: also post it to the channel.
+// The timer directly launches the scan: no GitHub scheduler or duplicate pre-scan.
 async function scheduled(event,env){
- const d=new Date(event?.scheduledTime||Date.now());
+ const at=event?.scheduledTime||Date.now(),d=new Date(at);
+ if(event?.cron==='*/15 * * * *'){
+  const id='alert-'+Math.floor(at/(15*60000));
+  try{
+   if(!env.CARDS||!/^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\/\d+\/[\w-]+$/.test(String(env.DASHBOARD_WEBHOOK_URL||'')))throw Error('Watcher dependencies unavailable');
+   await env.SCANS.create({id,params:{source:'alert',webhook:env.DASHBOARD_WEBHOOK_URL,receivedAt:at,options:validateOptions([])}});
+   await env.CACHE.put('watcher/v1/tick',JSON.stringify({at,queued:true,id,policy:POLICY}));
+  }catch{
+   // Duplicate bucket means another trigger already queued this scan; never launch a second one.
+   let existing=false;try{await (await env.SCANS.get(id)).status();existing=true;}catch{}
+   await env.CACHE.put('watcher/v1/tick',JSON.stringify({at,queued:existing,id,policy:POLICY,error:existing?null:'Alert scan could not be queued'}));
+  }return;
+ }
  try{await env.SCANS.create({id:'scorecard-'+d.toISOString().slice(0,10),params:{kind:'scorecard',post:d.getUTCDay()===1}});}catch{}
+}
+async function alertOutcome(step,env,value){
+ await step.do('record-alert-outcome',()=>env.CACHE.put('watcher/v1/completed',JSON.stringify({...value,at:Date.now(),policy:POLICY})));
+ return value;
 }
 export default {fetch:handle,scheduled};
 const opts={retries:{limit:2,delay:'10 seconds',backoff:'exponential'},timeout:'45 seconds'};
@@ -149,12 +168,10 @@ export class PolysharpWorkflow extends WorkflowEntrypoint{
    let watchlist=selectWatchlist(scan.candidates,{now:Date.now(),limit:job.options.limit,keep:postable});
    const heldBack=Math.max(0,selectWatchlist(scan.candidates,{now:Date.now(),limit:100}).length-selectWatchlist(scan.candidates,{now:Date.now(),limit:100,keep:postable}).length);
    if(job.source==='alert'){
-    // Alerts post only high-trust (or solid and unusually large) cards that have not been alerted before and were traded recently.
-    const recent=p=>{const t=typeof p.lastEvent==='number'?(p.lastEvent<1e12?p.lastEvent*1000:p.lastEvent):Date.parse(p.lastEvent);return !Number.isFinite(t)||job.receivedAt-t<6*3600000;};
     const fresh=[];
-    for(const p of watchlist.filter(p=>p.sharp&&p.trust?.alert&&recent(p))){const seen=await step.do('alerted-'+await digest(alertKey(p)),()=>this.env.CACHE.get(alertKey(p)).then(Boolean));if(!seen)fresh.push(p);}
+    for(const p of watchlist.filter(p=>p.sharp&&p.trust?.alert&&alertFlow(p,scan.activities?.[p.wallet],job.receivedAt))){const seen=await step.do('alerted-'+await digest(alertKey(p)),()=>this.env.CACHE.get(alertKey(p)).then(Boolean));if(!seen)fresh.push(p);}
     watchlist=fresh.slice(0,3);
-    if(!watchlist.length||!scan.complete)return{mode:'alert',published:0,complete:scan.complete};
+    if(!watchlist.length||!scan.complete)return alertOutcome(step,this.env,{mode:'alert',published:0,complete:scan.complete});
    }
    if(missing.length>historyPending)warnings.push(`${missing.length-historyPending} wallet histories are unavailable or exceeded the background budget.`);
    if(evidence.history.length===0)warnings.push('Trader history has not warmed yet. No wallet can qualify without sufficient prior observations.');
@@ -183,10 +200,11 @@ export class PolysharpWorkflow extends WorkflowEntrypoint{
    const freshAssessments=[];
    await pool(candidates,3,async p=>{if(!refreshIds.has(p.asset))return;try{const q=await result(step,this.env,refreshIds.get(p.asset),deadline);quoteCache.set(p.asset,q);const a=await step.do('refresh-assess-'+p.wallet+'-'+p.asset.slice(-30),()=>({...assessOne(p,scan,evidence,job.options,q),quoteAt:q.quoteAt}));freshAssessments.push(a);}catch{quoteCache.delete(p.asset);freshAssessments.push({p,eligible:false,reasons:['Executable quote unavailable']});}});
    const bets=rankUnique(freshAssessments).filter(a=>Date.now()-a.quoteAt<=30000&&a.p.game>Date.now()).slice(0,job.options.limit);
-   return await finishScan({step,env:this.env,job,runId:event.instanceId,scan,traders,watchlist,heldBack,bets,assessments:[...new Map([...assessments,...freshAssessments].map(a=>[a.p.wallet+'|'+a.p.asset,a])).values()],quotes:quoteCache,evidenceManifest:manifest,historyCount:evidence.history.length,historyPending,warnings});
+   const outcome=await finishScan({step,env:this.env,job,runId:event.instanceId,scan,traders,watchlist,heldBack,bets,assessments:[...new Map([...assessments,...freshAssessments].map(a=>[a.p.wallet+'|'+a.p.asset,a])).values()],quotes:quoteCache,evidenceManifest:manifest,historyCount:evidence.history.length,historyPending,warnings});
+   return job.source==='alert'?alertOutcome(step,this.env,outcome):outcome;
   }catch{
    if(job.source==='verification')return{published:0,incomplete:true,verification:true};
-   if(job.source==='alert')return{mode:'alert',published:0,incomplete:true};
+   if(job.source==='alert')return alertOutcome(step,this.env,{mode:'alert',published:0,incomplete:true});
    await step.do('send-failure',opts,()=>editReply(job,{content:`☘ /${job.options.ranking==='predictions'?'predictions':'polysharp'} could not finish a complete scan. No picks were promoted. Please try again shortly; public API failures or platform limits may have interrupted this run.`,embeds:[],allowed_mentions:{parse:[]}}));
    return {published:0,incomplete:true};
   }
@@ -196,18 +214,33 @@ export class PolysharpWorkflow extends WorkflowEntrypoint{
 async function finishScan({step,env,job,runId,scan,traders,watchlist,heldBack=0,bets,assessments,quotes,evidenceManifest,historyCount,historyPending,warnings}){
  const snapshotAt=await step.do('paper-snapshot-time',()=>Date.now());
  let scorecard=null;try{scorecard=await step.do('read-scorecard',()=>env.CACHE.get(LATEST,'json'));}catch{}
- const rendered=scanReport({scorecard,heldBack,alert:job.source==='alert',bets:bets.filter(a=>a.p.game>snapshotAt),watchlist:watchlist.filter(p=>p.game>snapshotAt),scan,rosterCount:traders.length,ranked:traders.some(t=>t.sharp),historyCount,historyPending,options:job.options,assessments,quotes,now:snapshotAt});
+ // Recheck at the actual displayed price, including fees and depth, immediately before reserving.
+ const suitable=p=>(job.source!=='alert'||watchlist.some(x=>x.wallet===p.wallet&&x.asset===p.asset))&&(!p.sharp||(postable(p)&&timelyQuote(p,assessments.find(a=>a.p.wallet===p.wallet&&a.p.asset===p.asset),quotes.get(p.asset),snapshotAt,job.source==='alert'?alertFlow(p,scan.activities?.[p.wallet],snapshotAt):null)&&
+  (job.source!=='alert'||!!alertFlow(p,scan.activities?.[p.wallet],snapshotAt))));
+ const input={scorecard,heldBack,alert:job.source==='alert',bets:bets.filter(a=>a.p.game>snapshotAt&&suitable(a.p)),watchlist:scan.complete?watchlist.filter(p=>p.game>snapshotAt&&suitable(p)):[],scan,rosterCount:traders.length,ranked:traders.some(t=>t.sharp),historyCount,historyPending,options:job.options,assessments,quotes,now:snapshotAt};
+ let rendered=scanReport(input);
+ const draft=[...rendered.watchlist,...rendered.candidates.map(a=>a.p)];
+ if(job.source!=='verification'&&draft.length){
+  const quota=await step.do('reserve-card-slots',opts,async()=>{
+   const seed=await env.CACHE.get(ledgerKey(snapshotAt),'json');
+   return cardGate(env,'reserve',{runId,at:snapshotAt,source:job.source,cards:draft.map(p=>({wallet:p.wallet,asset:p.asset})),seed:Array.isArray(seed)?seed:[]});
+  });
+  const accepted=new Set(quota.accepted),keep=p=>accepted.has(cardId(runId,p));
+  rendered=scanReport({...input,bets:rendered.candidates.filter(a=>keep(a.p)),watchlist:rendered.watchlist.filter(keep)});
+ }
+ if(job.source==='alert'&&!rendered.watchlist.length&&!rendered.candidates.length)return{mode:'alert',published:0,complete:scan.complete};
  const key=journalKey(runId,job.receivedAt),record=freezeRun({runId,job:{...job,rosterCount:traders.length},scan,watchlist:rendered.watchlist,candidates:rendered.candidates,assessments,quotes,evidenceManifest,payload:rendered.payload,now:snapshotAt});
- const prepared=await step.do('freeze-paper-signal',opts,async()=>{if(new TextEncoder().encode(JSON.stringify(record)).length>850000)throw Error('Frozen signal exceeds safe storage size');const saved=await putPrepared(env.CACHE,key,record);return{payload:saved.payload,preparedAt:saved.preparedAt,entries:saved.entries.map(e=>({kind:e.kind,asset:e.position.asset,conditionId:e.position.conditionId,game:e.position.game,quoteAt:e.quote?.quoteAt}))};});
+ const prepared=await step.do('freeze-paper-signal',opts,async()=>{if(new TextEncoder().encode(JSON.stringify(record)).length>850000)throw Error('Frozen signal exceeds safe storage size');const saved=await putPrepared(env.CACHE,key,record);return{payload:saved.payload,preparedAt:saved.preparedAt,entries:saved.entries.map(e=>({kind:e.kind,ranked:!!e.position.sharp,signalAt:job.source==='alert'?alertFlow(e.position,scan.activities?.[e.position.wallet],snapshotAt)?.lastBuy:null,asset:e.position.asset,conditionId:e.position.conditionId,game:e.position.game,quoteAt:e.quote?.quoteAt}))};});
  const settled=new Map(),closes=new Map();
  for(const e of prepared.entries){settled.set(e.conditionId,{id:'settle-v1-'+e.conditionId.slice(2),params:{kind:'settlement',conditionId:e.conditionId,game:e.game}});closes.set(e.asset,{id:'close-v1-'+await digest(e.asset+'|'+e.game),params:{kind:'close',asset:e.asset,game:e.game}});}
  const verification=job.source==='verification';let trackingQueued=!verification;if(!verification)try{await launchBatch(step,env,'schedule-paper-observations',[...settled.values(),...closes.values()]);}catch{trackingQueued=false;}
- const receipt=await step.do('send-result',opts,()=>{if(verification)return{delivered:false,verification:true};if(prepared.entries.some(e=>e.kind==='candidate'&&(!e.quoteAt||Date.now()-e.quoteAt>30000)))throw Error('Candidate quote expired before publication');return editReply(job,prepared.payload);});
+ const receipt=await step.do('send-result',opts,()=>{if(verification)return{delivered:false,verification:true};if(prepared.entries.length&&cardDay(Date.now())!==cardDay(snapshotAt))throw Error('Card day changed before publication');if(prepared.entries.some(e=>e.game<=Date.now()||((e.kind==='candidate'||e.ranked)&&(!e.quoteAt||e.quoteAt>Date.now()||Date.now()-e.quoteAt>RULES.quoteMaxAgeMs))||(job.source==='alert'&&(!e.signalAt||Date.now()-e.signalAt>RULES.alertMinutes*60000))))throw Error('Game, signal or quote expired before publication');return editReply(job,prepared.payload);});
  let receiptSaved=true;
  try{await step.do('record-publication',opts,()=>env.CACHE.put(publicationKey(key),JSON.stringify({runId,delivered:receipt.delivered===true,verification,observedAt:Date.now(),trackingQueued,messageId:receipt.messageId||null,channelId:receipt.channelId||job.channelId||null})));}catch{receiptSaved=false;}
  // Compact ledger of the ranked-bettor cards that were actually posted; the scorecard is built from it.
  if(receipt.delivered===true){
   const rows=ledgerEntries(record);
+  if(rows.length)try{await step.do('commit-card-slots',opts,()=>cardGate(env,'commit',{entries:rows}));}catch{receiptSaved=false;}
   if(rows.length)try{await step.do('ledger-append',opts,async()=>{const key=ledgerKey(snapshotAt);await env.CACHE.put(key,JSON.stringify(appendLedger(await env.CACHE.get(key,'json'),rows)));return true;});}catch{}
   if(job.source==='alert')try{await step.do('mark-alerted',opts,async()=>{for(const p of rendered.watchlist)await env.CACHE.put(alertKey(p),String(snapshotAt),{expirationTtl:14*86400});return true;});}catch{}
  }
@@ -217,12 +250,17 @@ async function scorecardJob(job,step,env){
  const now=await step.do('scorecard-time',()=>Date.now());
  const months=[0,1,2].map(i=>{const d=new Date(now);d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()-i);return LEDGER+d.toISOString().slice(0,7);});
  const entries=[];for(const key of months){const rows=await step.do('ledger-'+key.slice(-7),()=>env.CACHE.get(key,'json'));if(Array.isArray(rows))entries.push(...rows);}
+ const gated=await step.do('scorecard-card-ledger',()=>cardGate(env,'entries',{since:now-100*86400000}));
+ entries.splice(0,entries.length,...appendLedger(entries,gated.entries));
  const results=await step.do('scorecard-results',()=>env.CACHE.get(RESULTS,'json'))||{};
  const need=[...new Set(firstPerGame(entries).filter(e=>e.game<now&&!results[e.conditionId]).map(e=>e.conditionId))].slice(0,150);
  let changed=false;
  for(const condition of need){const r=await step.do('settlement-'+condition.slice(2,34),()=>env.CACHE.get(settlementKey(condition),'json'));if(r?.status==='resolved'&&Array.isArray(r.payouts)){results[condition]=r.payouts;changed=true;}}
  if(changed)await step.do('save-results',()=>env.CACHE.put(RESULTS,JSON.stringify(results)).then(()=>true));
- const summary=summarize(entries,results,now);
+ const closes=await step.do('scorecard-closes',()=>env.CACHE.get('scorecard/v1/closes','json'))||{};
+ for(const e of firstPerGame(entries).filter(e=>e.game<now&&!closes[e.asset+'|'+e.game]).sort((a,b)=>b.game-a.game).slice(0,150)){const r=await step.do('closing-'+await digest(e.asset+'|'+e.game),()=>env.CACHE.get(closeKey(e.asset,e.game),'json'));if(r?.point)closes[e.asset+'|'+e.game]=r;}
+ await step.do('save-scorecard-closes',()=>env.CACHE.put('scorecard/v1/closes',JSON.stringify(closes)).then(()=>true));
+ const summary=summarize(entries,results,now,closes);
  await step.do('save-scorecard',()=>env.CACHE.put(LATEST,JSON.stringify(summary)).then(()=>true));
  const webhook=String(env.DASHBOARD_WEBHOOK_URL||'');let posted=false;
  if(job.post&&summary.overall.bets>0&&/^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\/\d+\/[\w-]+$/.test(webhook)){await step.do('post-scorecard',opts,()=>editReply({source:'dashboard',webhook},scorecardPayload(summary)));posted=true;}

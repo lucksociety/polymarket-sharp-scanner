@@ -15,7 +15,7 @@
     "ALLOWED_GUILD_IDS": "780172495268610059"
   },
   "triggers": {
-    "crons": ["23 13 * * *"]
+    "crons": ["*/15 * * * *", "23 13 * * *"]
   },
   "workflows": [
     {
@@ -30,5 +30,7 @@
       "id": "6107f4085f604d5d988858e1b750a13e"
     }
   ],
+  "durable_objects": {"bindings": [{"name": "CARDS", "class_name": "CardGate"}]},
+  "migrations": [{"tag": "card-gate-v1", "new_sqlite_classes": ["CardGate"]}],
   "preview_urls": false
 }

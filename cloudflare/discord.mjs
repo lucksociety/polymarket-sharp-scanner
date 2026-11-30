@@ -1,3 +1,4 @@
+import {POLICY,REVIEW_AFTER} from './policy.mjs';
 import {command,validateOptions} from './scanner.mjs';
 export const APPLICATION_ID='1566896795152416808';
 export const PUBLIC_KEY='75bc1b110835a39b8f77a6bb0416124159860b7a2e6e64b61fc74b8b599e3cec';
@@ -30,8 +31,8 @@ export async function dashboardScan(request,env,now=Date.now()){
  }
 }
 // Alert trigger, called by the scheduled watcher (scripts/watch.mjs) when it sees a new big bet. The worker rescans and posts
-// only cards it has not alerted before, so calling this cannot make it repeat or invent a post. Bounded per 10 minutes and per day.
-const ALERT_COOLDOWN_MS=10*60000,ALERT_DAILY_LIMIT=16;
+// only cards it has not alerted before, so calling this cannot make it repeat or invent a post. Bounded per 15 minutes and per day.
+const ALERT_COOLDOWN_MS=15*60000,ALERT_DAILY_LIMIT=16;
 export async function alertScan(request,env,now=Date.now()){
  if(request.method!=='POST')return json({ok:false,error:'Method not allowed'},405);
  const webhook=String(env.DASHBOARD_WEBHOOK_URL||'');
@@ -54,7 +55,10 @@ export async function scorecard(request,env){
 }
 export async function handle(request,env){
  const url=new URL(request.url);
- if(request.method==='GET'&&url.pathname==='/health')return json({ok:true,command:'polysharp',ready:Boolean(env.SCANS&&env.CACHE),mode:'paper',signalJournal:true,dashboardRelay:Boolean(env.DASHBOARD_WEBHOOK_URL)});
+ if(request.method==='GET'&&url.pathname==='/health'){
+  const tick=env.CACHE?await env.CACHE.get('watcher/v1/tick','json'):null,completed=env.CACHE?await env.CACHE.get('watcher/v1/completed','json'):null;
+  return json({ok:true,command:'polysharp',ready:Boolean(env.SCANS&&env.CACHE),mode:'paper',signalJournal:true,dashboardRelay:Boolean(env.DASHBOARD_WEBHOOK_URL),cardGate:Boolean(env.CARDS),policy:POLICY,reviewAfter:REVIEW_AFTER,watcher:{intervalMinutes:15,tick,completed,late:!tick?.queued||Date.now()-tick.at>25*60000||!completed||Date.now()-completed.at>40*60000}});
+ }
  if(url.pathname==='/scan')return dashboardScan(request,env);
  if(url.pathname==='/alert')return alertScan(request,env);
  if(url.pathname==='/scorecard')return scorecard(request,env);

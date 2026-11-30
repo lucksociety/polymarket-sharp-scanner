@@ -1,3 +1,4 @@
+import {sportEligible,RULES} from './policy.mjs';
 import E from '../engine.js';
 import History from '../history.js';
 import {CORE,SPORTS,classify} from './roster.mjs';
@@ -35,7 +36,17 @@ export function trust(p,rows,settings={}){
  return{score:+score.toFixed(4),estWin:Number.isFinite(p.curPrice)?+Math.max(.01,Math.min(.99,p.curPrice+score)).toFixed(3):null,tier,with:withN,against:againstN,
   alert:tier==='High'||(tier==='Solid'&&m>=2)};
 }
-export const postable=p=>!p.sharp||p.trust?.tier==='High'||p.trust?.tier==='Solid';
+export const postable=p=>!p.sharp||(sportEligible(p)&&(p.trust?.tier==='High'||p.trust?.tier==='Solid'));
+// Require a meaningful new net purchase; sells, tiny top-ups and unknown timestamps cannot refresh an old alert.
+export function alertFlow(p,activity,now){
+ const flow=E.recentFlow(p,activity||[],now,RULES.alertMinutes);
+ const minimum=Math.max(SHARP.minSmall,(p.remainingCost||0)*(DEFAULTS.minAdditionFraction||0));
+ return flow.fresh&&flow.netBuyValue>=minimum&&Number.isFinite(Number(flow.latestBuyPrice))&&Number(flow.latestBuyPrice)>0&&Number(flow.latestBuyPrice)<1?flow:null;
+}
+export function timelyQuote(p,a,q,now,flow=null){
+ const ex=a?.ex;const paid=flow?Number(flow.latestBuyPrice):p.avgPrice;
+ return !!(q&&Number.isFinite(q.quoteAt)&&q.quoteAt<=now&&now-q.quoteAt<=RULES.quoteMaxAgeMs&&ex?.known&&ex.filled&&Number.isFinite(ex.allIn)&&ex.allIn>0&&ex.allIn<1&&Number.isFinite(paid)&&paid>0&&ex.allIn-paid<=RULES.maxChase+1e-9&&p.game>now&&(!flow||(flow.lastBuy<=now&&now-flow.lastBuy<=RULES.alertMinutes*60000)));
+}
 // Where a bet sits against the bettor's record: 'strong' (listed in this sport), 'cold' (listed, but clearly behind since) or 'outside'.
 export const sportFit=p=>{if(!p.sharp)return null;const r=sportRecord(p.sharp,p.sport);return !r?'outside':r.cold?'cold':'strong';};
 // How far the price has moved since the bettor bought (positive = more expensive now). null when either price is unknown.
@@ -137,7 +148,7 @@ export const sharpFloor=(p,settings)=>settings.minSharpValue??Math.max(SHARP.min
 export const bigEnough=(p,settings)=>p.currentValue>=(p.sharp?sharpFloor(p,settings):settings.minValue);
 export async function collect(get,traders,options,onWallet=async fn=>fn()){
  const warnings=[],asOf=options.asOf||Date.now(),activities={};let scannedWallets=0;
- const lists=await pool(traders,3,async t=>{try{const value=await onWallet(()=>fetchWallet(t,get,asOf),t);activities[t.wallet]=value.activity;scannedWallets++;return value.positions.map(p=>({...p,spec:t.spec,...(t.sharp?{sharp:t.sharp}:{})}));}catch{warnings.push(t.name+': complete positions/activity unavailable');return [];}});
+ const lists=await pool(traders,3,async t=>{try{const value=await onWallet(()=>fetchWallet(t,get,asOf),t);activities[t.wallet]=value.activity;if(value.trimmedBelow===null||value.trimmedBelow>SHARP.minSmall)warnings.push(t.name+': material positions were omitted by the response-size limit');scannedWallets++;return value.positions.map(p=>({...p,spec:t.spec,...(t.sharp?{sharp:t.sharp}:{})}));}catch{warnings.push(t.name+': complete positions/activity unavailable');return [];}});
  const positions=lists.flat();
  // Only potential recommendations need game metadata. The full positions array still supplies every supporter and opponent.
  const metadataRows=positions.filter(p=>p.netShares>0&&p.outcomeIndex!==999&&bigEnough(p,options.settings)&&convinced(p,options.settings));

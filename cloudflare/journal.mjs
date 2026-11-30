@@ -1,5 +1,6 @@
 // Private, append-only paper observations. Never persist interaction tokens or webhooks.
-export const POLICY='sharp-sport-v2';
+import {POLICY} from './policy.mjs';
+export {POLICY};
 export const PREFIX='signals/v1/';
 const copy=(x,keys)=>Object.fromEntries(keys.filter(k=>x?.[k]!==undefined).map(k=>[k,x[k]]));
 export const gameKey=p=>(p.eventSlug||p.conditionId||p.asset).replace(/-more-markets$/,'');
