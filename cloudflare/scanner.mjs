@@ -167,7 +167,7 @@ export async function quote(p,get){
 }
 export function assessOne(p,scan,evidence,options,q,now=Date.now()){
  const consensus=E.consensus(scan.positions.filter(x=>x.conditionId===p.conditionId),evidence,now,options.settings).get(E.key(p));
- const a=E.assess(p,{evidence,now,...q,settings:options.settings,cons:consensus,activity:scan.activities[p.wallet]||[]});
+ const a=E.assess(p,{evidence,now,...q,settings:options.settings,cons:consensus,activity:scan.activities?.[p.wallet]||[]});
  if(!scan.complete)a.reasons.push('Incomplete roster scan');a.eligible=a.reasons.length===0;return a;
 }
 export function rankUnique(assessments){

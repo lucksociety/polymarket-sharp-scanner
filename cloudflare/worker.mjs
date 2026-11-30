@@ -193,12 +193,17 @@ export class PolysharpWorkflow extends WorkflowEntrypoint{
      assessments.push(a);
     }catch{warnings.push('One candidate could not be priced or assessed.');}
    }
-   // Refresh every displayed entry immediately before freezing its paper observation.
-   const leading=rankUnique(assessments).slice(0,job.options.limit),refreshPositions=[...new Map([...leading.map(a=>a.p),...watchlist].map(p=>[p.asset,p])).values()],refreshIds=new Map();
-   const refreshJobs=await Promise.all(refreshPositions.map(async(p,i)=>{const id='refresh-'+await digest(event.instanceId+'|'+p.asset);refreshIds.set(p.asset,id);return{id,params:{kind:'quote',position:p,delay:1000+i*500}}}));
-   await launchBatch(step,this.env,'refresh-displayed-quotes',refreshJobs);
+   // Read final books directly in durable steps. KV negative-cache propagation can itself exceed the 30-second quote limit.
+   // At most ten displayed assets / twenty public requests, with three books in flight.
+   const leading=rankUnique(assessments).slice(0,job.options.limit),refreshPositions=[...new Map([...leading.map(a=>a.p),...watchlist].map(p=>[p.asset,p])).values()].slice(0,job.options.limit);
+   const refreshAssets=new Set(refreshPositions.map(p=>p.asset)),finalGet=durableGet(step,'final-quote',deadline,publicBudget);
+   quoteCache.clear();
+   await pool(refreshPositions,3,async p=>{try{quoteCache.set(p.asset,await quote(p,finalGet));}catch{}});
    const freshAssessments=[];
-   await pool(candidates,3,async p=>{if(!refreshIds.has(p.asset))return;try{const q=await result(step,this.env,refreshIds.get(p.asset),deadline);quoteCache.set(p.asset,q);const a=await step.do('refresh-assess-'+p.wallet+'-'+p.asset.slice(-30),()=>({...assessOne(p,scan,evidence,job.options,q),quoteAt:q.quoteAt}));freshAssessments.push(a);}catch{quoteCache.delete(p.asset);freshAssessments.push({p,eligible:false,reasons:['Executable quote unavailable']});}});
+   for(const p of candidates.filter(p=>refreshAssets.has(p.asset))){const q=quoteCache.get(p.asset);
+    try{if(!q)throw Error('No quote');const a=await step.do('refresh-assess-'+p.wallet+'-'+p.asset.slice(-30),()=>({...assessOne(p,scan,evidence,job.options,q),quoteAt:q.quoteAt}));freshAssessments.push(a);}
+    catch{quoteCache.delete(p.asset);freshAssessments.push({p,eligible:false,reasons:['Executable quote unavailable']});}
+   }
    const bets=rankUnique(freshAssessments).filter(a=>Date.now()-a.quoteAt<=30000&&a.p.game>Date.now()).slice(0,job.options.limit);
    const outcome=await finishScan({step,env:this.env,job,runId:event.instanceId,scan,traders,watchlist,heldBack,bets,assessments:[...new Map([...assessments,...freshAssessments].map(a=>[a.p.wallet+'|'+a.p.asset,a])).values()],quotes:quoteCache,evidenceManifest:manifest,historyCount:evidence.history.length,historyPending,warnings});
    return job.source==='alert'?alertOutcome(step,this.env,outcome):outcome;
@@ -234,7 +239,9 @@ async function finishScan({step,env,job,runId,scan,traders,watchlist,heldBack=0,
  const settled=new Map(),closes=new Map();
  for(const e of prepared.entries){settled.set(e.conditionId,{id:'settle-v1-'+e.conditionId.slice(2),params:{kind:'settlement',conditionId:e.conditionId,game:e.game}});closes.set(e.asset,{id:'close-v1-'+await digest(e.asset+'|'+e.game),params:{kind:'close',asset:e.asset,game:e.game}});}
  const verification=job.source==='verification';let trackingQueued=!verification;if(!verification)try{await launchBatch(step,env,'schedule-paper-observations',[...settled.values(),...closes.values()]);}catch{trackingQueued=false;}
- const receipt=await step.do('send-result',opts,()=>{if(verification)return{delivered:false,verification:true};if(prepared.entries.length&&cardDay(Date.now())!==cardDay(snapshotAt))throw Error('Card day changed before publication');if(prepared.entries.some(e=>e.game<=Date.now()||((e.kind==='candidate'||e.ranked)&&(!e.quoteAt||e.quoteAt>Date.now()||Date.now()-e.quoteAt>RULES.quoteMaxAgeMs))||(job.source==='alert'&&(!e.signalAt||Date.now()-e.signalAt>RULES.alertMinutes*60000))))throw Error('Game, signal or quote expired before publication');return editReply(job,prepared.payload);});
+ // Webhook POSTs are not idempotent. An ambiguous response must not retry a card beyond its daily slot.
+ const sendOptions=job.source==='alert'||job.source==='dashboard'?{...opts,retries:{limit:0,delay:'10 seconds'}}:opts;
+ const receipt=await step.do('send-result',sendOptions,()=>{if(verification)return{delivered:false,verification:true};if(prepared.entries.length&&cardDay(Date.now())!==cardDay(snapshotAt))throw Error('Card day changed before publication');if(prepared.entries.some(e=>e.game<=Date.now()||((e.kind==='candidate'||e.ranked)&&(!e.quoteAt||e.quoteAt>Date.now()||Date.now()-e.quoteAt>RULES.quoteMaxAgeMs))||(job.source==='alert'&&(!e.signalAt||Date.now()-e.signalAt>RULES.alertMinutes*60000))))throw Error('Game, signal or quote expired before publication');return editReply(job,prepared.payload);});
  let receiptSaved=true;
  try{await step.do('record-publication',opts,()=>env.CACHE.put(publicationKey(key),JSON.stringify({runId,delivered:receipt.delivered===true,verification,observedAt:Date.now(),trackingQueued,messageId:receipt.messageId||null,channelId:receipt.channelId||job.channelId||null})));}catch{receiptSaved=false;}
  // Compact ledger of the ranked-bettor cards that were actually posted; the scorecard is built from it.
