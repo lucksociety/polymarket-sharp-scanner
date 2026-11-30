@@ -1,9 +1,9 @@
 // Research: open NFL positions of chosen wallets on games that have not started yet.
 import fs from 'node:fs';
 const DATA = 'https://data-api.polymarket.com', GAMMA = 'https://gamma-api.polymarket.com', now = Date.now();
-const get = async (u) => { for (let i = 0; ; i++) { try { const r = await fetch(u, { signal: AbortSignal.timeout(40000), headers: { Accept: 'application/json' } }); if (r.ok) return await r.json(); if (i >= 3) throw Error('HTTP ' + r.status); } catch (e) { if (i >= 3) throw e; } await new Promise((r) => setTimeout(r, 1500 * 2 ** i)); } };
+const get = async (u) => { for (let i = 0; ; i++) { let last = ''; try { const r = await fetch(u, { signal: AbortSignal.timeout(40000), headers: { Accept: 'application/json', 'User-Agent': 'LuckSociety-Polysharp/1.0' } }); if (r.ok) return await r.json(); last = 'HTTP ' + r.status + ' retry-after ' + r.headers.get('retry-after') + ' ' + (await r.text()).slice(0, 160); } catch (e) { last = e.message; } if (i >= 6) throw Error(last); await new Promise((r) => setTimeout(r, 4000 * 2 ** Math.min(i, 4))); } };
 const wallets = JSON.parse(fs.readFileSync('data/nfl-wallets.json', 'utf8')), found = [], starts = new Map();
-for (const w of wallets) { const rows = []; let cursor = null, pages = 0;
+for (const w of wallets) { await new Promise((r) => setTimeout(r, 1500)); const rows = []; let cursor = null, pages = 0;
   try { do { const j = await get(`${DATA}/v2/positions?user=${w.wallet}&status=OPEN&limit=1000&filter_type=TOKENS&filter_amount=0&sort_by=CURRENT_VALUE${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`); rows.push(...(j.data || [])); cursor = j.pagination?.next_cursor; pages++; } while (cursor && pages < 10); } catch (e) { console.log('TONIGHT failed', w.name, e.message); continue; }
   const nfl = rows.filter((p) => String(p.event_slug || '').startsWith('nfl-') && !p.redeemable && p.current_price > 0.002 && p.current_price < 0.998 && p.current_value >= 1);
   console.log(`TONIGHT ${w.name}: ${rows.length} open positions, ${nfl.length} on NFL games`);
