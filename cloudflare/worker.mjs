@@ -48,9 +48,17 @@ function durableGet(step,phase,deadline=Infinity,budget={used:0,limit:40}){
  };get.failed=()=>failed;get.exhausted=()=>calls>maxCalls;return get;
 }
 async function launchBatch(step,env,name,jobs){
- if(!jobs.length)return;
- await step.sleep(name+'-admission-pace','1 second');
- await step.do(name,opts,async()=>{await env.SCANS.createBatch(jobs);return true;});
+ for(let offset=0;offset<jobs.length;offset+=100){
+  const part=jobs.slice(offset,offset+100),label=name+(offset?'-'+offset:'');
+  await step.sleep(label+'-admission-pace','1 second');
+  await step.do(label,opts,async()=>{
+   // Array-form batches can silently omit entries. The object form exposes individual admission failures.
+   const r=await env.SCANS.createBatch({instances:part}),known=new Set((r.created||[]).map(x=>x.id));
+   for(const e of r.errors||[]){if(e.code!==10405&&e.code!==10415)throw Error('Child batch admission failed: '+e.code);known.add(e.id||part[e.index]?.id);}
+   if(part.some(j=>!known.has(j.id)))throw Error('Child batch admission incomplete');
+   return part.map(j=>j.id);
+  });
+ }
 }
 async function result(step,env,id,deadline=Infinity){
  for(let i=0;i<100;i++){
@@ -150,10 +158,12 @@ export class PolysharpWorkflow extends WorkflowEntrypoint{
    await launchBatch(step,this.env,'launch-wallets',walletJobs);
    const walletData=new Map(),retry=[];
    await pool(traders,3,async t=>{try{walletData.set(t.wallet,await result(step,this.env,walletIds.get(t.wallet),deadline));}catch{retry.push(t);}});
-   const retryIds=new Map();
-   const retryJobs=await Promise.all(retry.map(async(t,i)=>{const id='retry-'+await digest(event.instanceId+'|'+t.wallet);retryIds.set(t.wallet,id);return{id,params:{kind:'wallet',predictions,trader:t,asOf:job.receivedAt,delay:1000+i*3000}}}));
+   // Freeze membership before launching: a resumed Workflow must wait only for the batch it actually admitted.
+   const retryWallets=await step.do('freeze-wallet-retry-list',()=>retry.map(t=>t.wallet).sort());
+   const retries=retryWallets.map(wallet=>traders.find(t=>t.wallet===wallet)).filter(Boolean),retryIds=new Map();
+   const retryJobs=await Promise.all(retries.map(async(t,i)=>{const id='retry-'+await digest(event.instanceId+'|'+t.wallet);retryIds.set(t.wallet,id);return{id,params:{kind:'wallet',predictions,trader:t,asOf:job.receivedAt,delay:1000+i*3000}}}));
    await launchBatch(step,this.env,'retry-missing-wallets',retryJobs);
-   await pool(retry,3,async t=>{try{walletData.set(t.wallet,await result(step,this.env,retryIds.get(t.wallet),deadline));}catch{}});
+   await pool(retries,3,async t=>{try{walletData.set(t.wallet,await result(step,this.env,retryIds.get(t.wallet),deadline));}catch{}});
    if(predictions){
     if(walletData.size<traders.length)warnings.push('Some wallets could not be loaded');
     const loaded=[...walletData.values()];

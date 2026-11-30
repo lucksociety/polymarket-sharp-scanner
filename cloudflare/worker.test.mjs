@@ -12,7 +12,7 @@ import * as Scorecard from './scorecard.mjs';
 const source=(await readFile(new URL('./worker.mjs',import.meta.url),'utf8')).replace(/^import .*;\n/gm,'').replace('export {CardGate};','').replace('export default {fetch:handle,scheduled};','').replace('export class PolysharpWorkflow','class PolysharpWorkflow');
 function harness(readPublic,fetchWallet=async()=>({positions:[],activity:[]}),deps={}){
  const values=new Map(),created=[],sleeps=[];
- const env={CARDS:memoryGate(),CACHE:{get:async k=>values.has(k)?values.get(k):null,put:async(k,v)=>values.set(k,JSON.parse(v))},SCANS:{create:async x=>{created.push(x);return{};},createBatch:async x=>{created.push(...x);for(const j of x)if(j.params?.kind==='wallet')values.set('result/'+j.id,{ok:true,value:{positions:[],activity:[]}});else if(j.params?.kind==='quote')values.set('result/'+j.id,{ok:true,value:{quoteAt:Date.now(),book:{timestamp:Date.now(),asks:[{price:'0.5',size:'100000'}],bids:[{price:'0.49',size:'100000'}]},info:{fd:{r:0,e:1},mos:1}}});return[];}}};
+ const env={CARDS:memoryGate(),CACHE:{get:async k=>values.has(k)?values.get(k):null,put:async(k,v)=>values.set(k,JSON.parse(v))},SCANS:{create:async x=>{created.push(x);return{};},createBatch:async input=>{const x=input.instances;created.push(...x);for(const j of x)if(j.params?.kind==='wallet')values.set('result/'+j.id,{ok:true,value:{positions:[],activity:[]}});else if(j.params?.kind==='quote')values.set('result/'+j.id,{ok:true,value:{quoteAt:Date.now(),book:{timestamp:Date.now(),asks:[{price:'0.5',size:'100000'}],bids:[{price:'0.49',size:'100000'}]},info:{fd:{r:0,e:1},mos:1}}});return{created:x.map(j=>({id:j.id})),errors:[]};}}};
  const step={do:async(_n,options,fn)=>(fn||options)(),sleep:async(n,d)=>{sleeps.push([n,d]);},sleepUntil:async(n,d)=>{sleeps.push([n,d]);}};
  deps={quote:async(p,get)=>{const q=await get('https://clob.polymarket.com/book?token_id='+p.asset);return{quoteAt:Date.now(),book:q,info:{fd:{r:0,e:1},mos:1}};},...Policy,alertFlow,timelyQuote,validateOptions,rankUnique,assessOne,scanReport,selectWatchlist,postable,fitResult,freezeRun,putPrepared,journalKey,publicationKey,settlementKey,closeKey,...Scorecard,...deps};
  const funcs=new Function('WorkflowEntrypoint','readPublic','fetchWallet','compactWalletPage','deps','const {quote,POLICY,REVIEW_AFTER,RULES,cardGate,cardId,cardDay,alertFlow,timelyQuote,validateOptions,E,roster,collect,pool,convictionReport,editReply,postable,fitResult,rankUnique,assessOne,scanReport,selectWatchlist,freezeRun,putPrepared,journalKey,publicationKey,settlementKey,closeKey,LATEST,RESULTS,LEDGER,ledgerKey,alertKey,ledgerEntries,appendLedger,firstPerGame,summarize,scorecardPayload}=deps;'+source+';return {historyGet,launchBatch,result,PolysharpWorkflow,observeMarket,finishScan,scorecardJob,scheduled};')(class{},async url=>url.startsWith('https://clob.polymarket.com/book?')?{timestamp:Date.now(),asks:[{price:'0.5',size:'100000'}],bids:[{price:'0.49',size:'100000'}],asset_id:new URL(url).searchParams.get('token_id'),market:'test'}:url.startsWith('https://clob.polymarket.com/clob-markets/')?{fd:{r:0,e:1},mos:1,t:[{t:'asset1'},{t:'asset2'}]}:readPublic(url),fetchWallet,compactWalletPage,deps);
@@ -208,7 +208,7 @@ test('scorecard recovers historical raw entry only from a matching immutable pap
 
 test('final price refresh bypasses the child-result KV cache and webhook POSTs have zero automatic retries',async()=>{
  const now=Date.now(),row=sharpPos(1),sent=[],h=alertHarness([row],sent),w=new h.PolysharpWorkflow();w.env=h.env;
- const batch=h.env.SCANS.createBatch;h.env.SCANS.createBatch=async jobs=>{await batch(jobs);for(const j of jobs)if(j.params.kind==='quote'){const v=h.values.get('result/'+j.id);v.value.quoteAt=now-60000;}};
+ const batch=h.env.SCANS.createBatch;h.env.SCANS.createBatch=async input=>{const result=await batch(input);for(const j of input.instances)if(j.params.kind==='quote'){const v=h.values.get('result/'+j.id);v.value.quoteAt=now-60000;}return result;};
  let sendConfig;const original=h.step.do;h.step.do=async(name,options,fn)=>{if(name==='send-result')sendConfig=options;return original(name,options,fn);};
  const r=await w.run({instanceId:'fresh-direct',payload:alertJob(now)},h.step);
  assert.equal(r.watched,1);assert.equal(sent.length,1);assert.equal(sendConfig.retries.limit,0);
@@ -225,4 +225,14 @@ test('daily quota seeds the previous UTC month when an Eastern day spans two led
   const out=await h.finishScan({step:h.step,env:h.env,job:{source:'dashboard',receivedAt:at,options:validateOptions([])},runId:'after-utc-midnight',scan:{positions:[row],candidates:[row],complete:true,scannedWallets:1,asOf:at,warnings:[]},traders:[{sharp:row.sharp}],watchlist:[row],bets:[],assessments:[{p:row,ex:{known:true,filled:true,allIn:.5},reasons:[]}],quotes:new Map([[row.asset,{quoteAt:at,book:{asks:[],bids:[]},info:{}}]]),historyCount:0,historyPending:0});
   assert.equal(out.watched,0);assert.equal(sent.length,1);assert.equal(sent[0][1].embeds[1].fields.length,0);
  }finally{Date.now=realNow;}
+});
+
+test('batch admission checks individual failures, tolerates existing IDs, and chunks a fallback roster above 100',async()=>{
+ const h=harness(async()=>({})),jobs=Array.from({length:114},(_,i)=>({id:'j'+i,params:{kind:'test'}})),calls=[];
+ h.env.SCANS.createBatch=async input=>{calls.push(input.instances.length);return{created:input.instances.slice(1).map(j=>({id:j.id})),errors:[{id:input.instances[0].id,index:0,code:10405}]};};
+ await h.launchBatch(h.step,h.env,'roster',jobs);assert.deepEqual(calls,[100,14]);
+ h.env.SCANS.createBatch=async()=>({created:[],errors:[{id:'j0',index:0,code:10000}]});
+ await assert.rejects(h.launchBatch(h.step,h.env,'rejected',jobs.slice(0,1)),/admission failed/);
+ h.env.SCANS.createBatch=async()=>({created:[],errors:[]});
+ await assert.rejects(h.launchBatch(h.step,h.env,'omitted',jobs.slice(0,1)),/admission incomplete/);
 });
