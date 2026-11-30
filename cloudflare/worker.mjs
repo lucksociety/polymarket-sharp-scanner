@@ -227,8 +227,10 @@ async function finishScan({step,env,job,runId,scan,traders,watchlist,heldBack=0,
  const draft=[...rendered.watchlist,...rendered.candidates.map(a=>a.p)];
  if(job.source!=='verification'&&draft.length){
   const quota=await step.do('reserve-card-slots',opts,async()=>{
-   const seed=await env.CACHE.get(ledgerKey(snapshotAt),'json');
-   return cardGate(env,'reserve',{runId,at:snapshotAt,source:job.source,cards:draft.map(p=>({wallet:p.wallet,asset:p.asset})),seed:Array.isArray(seed)?seed:[]});
+   const seed=[];
+   // An Eastern day can span two UTC-month ledgers (e.g. Nov 30 at 8pm). Seed both before applying the daily cap.
+   for(const key of new Set([ledgerKey(snapshotAt),ledgerKey(snapshotAt-86400000)])){const rows=await env.CACHE.get(key,'json');if(Array.isArray(rows))seed.push(...rows);}
+   return cardGate(env,'reserve',{runId,at:snapshotAt,source:job.source,cards:draft.map(p=>({wallet:p.wallet,asset:p.asset})),seed});
   });
   const accepted=new Set(quota.accepted),keep=p=>accepted.has(cardId(runId,p));
   rendered=scanReport({...input,bets:rendered.candidates.filter(a=>keep(a.p)),watchlist:rendered.watchlist.filter(keep)});

@@ -216,3 +216,13 @@ test('final price refresh bypasses the child-result KV cache and webhook POSTs h
  const records=[...h.values.entries()].filter(([k])=>k.startsWith('signals/v1/')&&!k.endsWith('/publication')).map(([,v])=>v);
  assert.ok(records[0].preparedAt-records[0].entries[0].quote.quoteAt<30000);
 });
+
+test('daily quota seeds the previous UTC month when an Eastern day spans two ledgers',async()=>{
+ const at=Date.UTC(2026,11,1,1),realNow=Date.now;Date.now=()=>at;
+ try{
+  const row=sharpPos(1,{game:at+3600000}),sent=[],h=alertHarness([row],sent);
+  h.values.set(Scorecard.ledgerKey(at-86400000),[1,2].map(i=>({runId:'earlier'+i,at:at-3*3600000,wallet:row.wallet,asset:'earlier'+i,game:at+3600000,gameKey:'g'+i})));
+  const out=await h.finishScan({step:h.step,env:h.env,job:{source:'dashboard',receivedAt:at,options:validateOptions([])},runId:'after-utc-midnight',scan:{positions:[row],candidates:[row],complete:true,scannedWallets:1,asOf:at,warnings:[]},traders:[{sharp:row.sharp}],watchlist:[row],bets:[],assessments:[{p:row,ex:{known:true,filled:true,allIn:.5},reasons:[]}],quotes:new Map([[row.asset,{quoteAt:at,book:{asks:[],bids:[]},info:{}}]]),historyCount:0,historyPending:0});
+  assert.equal(out.watched,0);assert.equal(sent.length,1);assert.equal(sent[0][1].embeds[1].fields.length,0);
+ }finally{Date.now=realNow;}
+});
