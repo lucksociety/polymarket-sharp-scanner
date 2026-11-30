@@ -12,25 +12,21 @@ concurrency:
   group: census-probe
   cancel-in-progress: false
 jobs:
-  verify:
+  week:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Score the wider candidate list from their own trades, then re-price the standouts
+      - run: node research/week.mjs
         env:
           NODE_OPTIONS: --max-old-space-size=10000
-          TARGETS: data/census-targets-2.json
-          OUT: data/census-copy-price-2.json
-          MIN_ENTRY_Z: '2'
-        run: node research/copy-price.mjs
       - name: Save results on this branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/census-copy-price-2.json
-          git diff --cached --quiet || git commit -m "census: second verification $(date -u +%Y-%m-%dT%H:%MZ)"
+          git add data/week.json
+          git diff --cached --quiet || git commit -m "week: results $(date -u +%Y-%m-%dT%H:%MZ)"
           git pull --rebase --autostash origin "${{ github.ref_name }}" && git push
