@@ -1,0 +1,65 @@
+name: Bettor census
+# Reads every wallet's position in every finished game of the last 180 days, shortlists the records that stand out on bets placed
+# 2+ hours before the game, then checks those bettors from their own trades and re-prices their bets 30 minutes later and at the close.
+# It only writes its findings (data/census*.json). Nobody is added to the scanner automatically: see research/README.md.
+on:
+  schedule:
+    - cron: '41 6 1 * *'   # monthly
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: census
+  cancel-in-progress: false
+jobs:
+  census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read every wallet's position in each finished game of this 30-day slice
+        env:
+          SHARD: ${{ matrix.shard }}
+          NODE_OPTIONS: --max-old-space-size=12000
+        run: FROM_DAYS_AGO=$(( (${{ matrix.shard }} + 1) * 30 )) TO_DAYS_AGO=$(( ${{ matrix.shard }} * 30 )) node research/census.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: census-${{ matrix.shard }}
+          path: out/census-${{ matrix.shard }}.json
+          retention-days: 7
+  verify:
+    needs: census
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          pattern: census-*
+          merge-multiple: true
+      - name: Merge the slices and shortlist
+        run: node research/census-merge.mjs
+      - name: Score the shortlist from their own trades and re-price the standouts
+        env:
+          NODE_OPTIONS: --max-old-space-size=10000
+          MIN_ENTRY_Z: '2'
+        run: node research/copy-price.mjs
+      - name: Publish findings
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/census.json data/census-targets.json data/census-copy-price.json
+          git diff --cached --quiet || git commit -m "census: findings $(date -u +%Y-%m-%dT%H:%MZ)"
+          git pull --rebase --autostash origin "${{ github.ref_name }}"
+          git push

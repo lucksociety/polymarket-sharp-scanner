@@ -105,6 +105,20 @@ export const CORE = [
   {"name": "nigiri99", "wallet": "0xdc41c39b95453c943174f369926018f6963bdd7e", "spec": "NBA: 47-22 on early bets, still +14 pts at the price 30 min later (24 Nov wide search)"},
   {"name": "jole24", "wallet": "0xbfdfe31978b9ba79056b884ccf3bbc9225718e02", "spec": "MLB: 22-9 on early bets, still +20 pts at the price 30 min later (24 Nov wide search)"},
   {"name": "eniht", "wallet": "0xaab8197e8ece76ea4364ffe6f7872adef2b24664", "spec": "CS2: 29-7 on early bets, still +16 pts at the price 30 min later (24 Nov wide search)"},
+  // Found by the 29 Nov 2026 game-by-game census (56,302 finished games, every wallet's position). They pass the early-bet and
+  // copy-price checks, but across 6,218 records screened that many would pass by luck alone, so they are on probation (see PROBATION).
+  {"name": "0xaaf5…e71c", "wallet": "0xaaf50e96e7a6d7373bf4c5a502093401a44ee71c", "spec": "Tennis: 30-7 on early bets, +24 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "moriartipa", "wallet": "0x50faa14b873dda92aedc4c8795938c8b81260d74", "spec": "Soccer: 60-5 on early bets, +12 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "wasabeej", "wallet": "0x8b02c9e1ee95c1d9ec862af66b0cb69235fdb95f", "spec": "NBA: 95-19 on early bets, +10 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "periwins", "wallet": "0x4ba85a821951d6893bf23c673e5334fb576d90a3", "spec": "Tennis: 93-54 on early bets, +12 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "deboonker", "wallet": "0x8956d2c58bd3983db4b93281164798516cc9755f", "spec": "UFC: 30-13 on early bets, +17 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "self-defence", "wallet": "0xeba1457b0731b6a0ed810a90476390771bed838b", "spec": "LoL: 74-7 on early bets, +8 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "neixindepingjing", "wallet": "0x817c0fb922fcf138d81c838f0ff6a46ff4f0fb78", "spec": "CS2: 63-44 on early bets, +12 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "notshaynecoppin", "wallet": "0xb9a3d5dd6bf6b85c9bb76f5364e2b33fffb7a02b", "spec": "Soccer: 54-21 on early bets, +11 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "jrf96", "wallet": "0x9cde12fb942486019ed19e505806715a8761b413", "spec": "Soccer: 44-5 on early bets, +11 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "teeqkay", "wallet": "0x660a4e3a52f4a7b116f88c5d02ce8a6b67733d22", "spec": "CS2: 24-15 on early bets, +19 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "Alvves", "wallet": "0x5b1b39965566cd6a8b6b11689afad2e1b42a65d7", "spec": "UFC: 32-16 on early bets, +16 pts at the price 30 min later · on probation (29 Nov census)"},
+  {"name": "oxwiner", "wallet": "0xf5c1e68e5249c10505e5418d8001e919b6040101", "spec": "Soccer: 83-31 on early bets, +9 pts at the price 30 min later · on probation (29 Nov census)"},
 ];
 export function classify(tags, slug){
   const t = new Set(tags); const s = slug||""; const has = (...xs) => xs.some(x => t.has(x)); const pre = (...xs) => xs.some(x => s.startsWith(x));
@@ -140,4 +154,22 @@ export const UNCOPYABLE = new Set([
   "0xe8ca3f758c93f44f3ec210542ab78afb7c0bcccb", // Parkan312
   "0x03dc4df097cbd8bd17744174b8a3c01509ee99e1", // roscoff
   "0xf5fe759cece500f58a431ef8dacea321f6e3e23d", // Stavenson
+]);
+
+// On probation: found by a search wide enough that their record could be luck. They are scanned and their bets can be posted under the
+// usual rules, but they are never marked "proven" from the record that got them picked. Remove a wallet from this list once its record
+// since listing (data/listed.json) has earned it.
+export const PROBATION = new Set([
+  "0xaaf50e96e7a6d7373bf4c5a502093401a44ee71c", // 0xaaf5…e71c
+  "0x50faa14b873dda92aedc4c8795938c8b81260d74", // moriartipa
+  "0x8b02c9e1ee95c1d9ec862af66b0cb69235fdb95f", // wasabeej
+  "0x4ba85a821951d6893bf23c673e5334fb576d90a3", // periwins
+  "0x8956d2c58bd3983db4b93281164798516cc9755f", // deboonker
+  "0xeba1457b0731b6a0ed810a90476390771bed838b", // self-defence
+  "0x817c0fb922fcf138d81c838f0ff6a46ff4f0fb78", // neixindepingjing
+  "0xb9a3d5dd6bf6b85c9bb76f5364e2b33fffb7a02b", // notshaynecoppin
+  "0x9cde12fb942486019ed19e505806715a8761b413", // jrf96
+  "0x660a4e3a52f4a7b116f88c5d02ce8a6b67733d22", // teeqkay
+  "0x5b1b39965566cd6a8b6b11689afad2e1b42a65d7", // Alvves
+  "0xf5c1e68e5249c10505e5418d8001e919b6040101", // oxwiner
 ]);

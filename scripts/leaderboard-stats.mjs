@@ -118,7 +118,7 @@ export function sinceListed(bets, sport, listedAt, rules = SPORT_RULES) {
  * listed:  {"wallet|sport": first time listed (ms)}; new pairs are added with `now`.
  * Returns the bettors to scan, each with the sports they are trusted in, plus the luck model that was used.
  */
-export function specialists(wallets, now, listed = {}, rules = SPORT_RULES) {
+export function specialists(wallets, now, listed = {}, rules = SPORT_RULES, probation = new Set()) {
   const pairs = [];
   for (const w of wallets) {
     const bySport = sportRecords(w.bets, rules);
@@ -126,7 +126,7 @@ export function specialists(wallets, now, listed = {}, rules = SPORT_RULES) {
   }
   const prior = skillPrior(pairs.map((p) => p.r));
   const testable = pairs.filter((p) => p.r.games >= rules.minGames), found = discoveries(testable.map((p) => upperTail(p.r.edge / p.r.se)), rules.fdr, rules.screened);
-  testable.forEach((p, i) => { p.proven = found[i]; });
+  testable.forEach((p, i) => { p.proven = found[i] && !probation.has(p.w.wallet); });      // probation: never proven from the record that got them picked
   for (const p of pairs) {
     const { adj, sd } = shrink(p.r.edge, p.r.se, prior); p.adj = adj; p.adjSd = sd;
     const active = p.w.lastBuyAt && now - p.w.lastBuyAt <= rules.maxIdleDays * 864e5 && now - p.r.lastGameAt <= rules.sportIdleDays * 864e5;
