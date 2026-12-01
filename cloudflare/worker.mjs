@@ -1,3 +1,4 @@
+import {pacedRead} from './public-requests.mjs';
 import {POLICY,REVIEW_AFTER,RULES,cardGate,cardId,cardDay} from './policy.mjs';
 import {CardGate} from './card-gate.mjs';
 export {CardGate};
@@ -35,13 +36,14 @@ async function alertOutcome(step,env,value){
 export default {fetch:handle,scheduled};
 const opts={retries:{limit:2,delay:'10 seconds',backoff:'exponential'},timeout:'45 seconds'};
 async function digest(text){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));return Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('').slice(0,32);}
-function durableGet(step,phase,deadline=Infinity,budget={used:0,limit:40}){
+function durableGet(step,phase,deadline=Infinity,budget={used:0,limit:40},env){
  const maxCalls=phase==='scan'?25:phase==='final-quote'?20:40;let calls=0,failed=false;const conditions=new Set();
  const get=async (url,conditionIds)=>{
   if(Date.now()>deadline||++calls>maxCalls){failed=true;throw Error('Public query budget exceeded');}
   try{const name=phase+'-'+await digest(url);const selected=conditionIds||(phase==='history'&&new URL(url).hostname==='gamma-api.polymarket.com'?new Set(conditions):undefined);
    await step.sleep(name+'-pace','1 second');
-   const value=await step.do(name,opts,()=>{if(++budget.used>budget.limit)throw Error('Invocation request budget exhausted');return readPublic(url,selected);});
+   if(++budget.used>budget.limit)throw Error('Invocation request budget exhausted');
+   const value=env&&new URL(url).hostname==='data-api.polymarket.com'?await pacedRead(step,env,name,url,selected,{read:readPublic,deadline}):await step.do(name,opts,()=>readPublic(url,selected));
    for(const row of value?.data||[])if(row.condition_id)conditions.add(row.condition_id);
    return value;
   }catch(e){failed=true;throw e;}
@@ -80,7 +82,8 @@ function historyGet(step,env,job){
    requests++;
    try{
     await step.sleep('pace-'+hash,job.kind==='wallet'?'1 second':'2 seconds');
-    value=await step.do('public-'+hash,{...opts,retries:{limit:1,delay:'15 seconds',backoff:'exponential'}},async()=>slim(await readPublic(url,new URL(url).hostname==='gamma-api.polymarket.com'?new Set(conditions):undefined)));
+    const ids=new URL(url).hostname==='gamma-api.polymarket.com'?new Set(conditions):undefined;
+    value=new URL(url).hostname==='data-api.polymarket.com'?slim(await pacedRead(step,env,'public-'+hash,url,ids,{read:readPublic,deadline:job.kind==='wallet'?job.asOf+10*60000:Infinity})):await step.do('public-'+hash,{...opts,retries:{limit:1,delay:'15 seconds',backoff:'exponential'}},async()=>slim(await readPublic(url,ids)));
     await step.do('cache-'+hash,()=>env.CACHE.put(key,JSON.stringify(value),{expirationTtl:86400}));
    }catch(e){failed=true;throw e;}
   }
@@ -113,7 +116,7 @@ export class PolysharpWorkflow extends WorkflowEntrypoint{
    if(job.delay)await step.sleep('stagger-start',job.delay);
    let output;
    try{
-    const get=job.kind==='wallet'?historyGet(step,this.env,job):durableGet(step,'child');
+    const get=job.kind==='wallet'?historyGet(step,this.env,job):durableGet(step,'child',Infinity,undefined,this.env);
     let value;
     try{value=job.kind==='wallet'?await (job.predictions?fetchPredictionsWallet:fetchWallet)(job.trader,get,job.asOf):await quote(job.position,get);}
     catch(error){
@@ -146,7 +149,7 @@ export class PolysharpWorkflow extends WorkflowEntrypoint{
     return {records:0,incomplete:true};
    }
   }
-  const deadline=job.receivedAt+10*60000,publicBudget={used:0,limit:40},get=durableGet(step,'scan',deadline,publicBudget),warnings=[];
+  const deadline=job.receivedAt+10*60000,publicBudget={used:0,limit:40},get=durableGet(step,'scan',deadline,publicBudget,this.env),warnings=[];
   try{
    const predictions=job.options.ranking==='predictions';
    const traders=await (predictions?predictionsRoster:roster)(get,warnings);
@@ -181,7 +184,7 @@ export class PolysharpWorkflow extends WorkflowEntrypoint{
     const fresh=[];
     for(const p of watchlist.filter(p=>p.sharp&&p.trust?.alert&&alertFlow(p,scan.activities?.[p.wallet],job.receivedAt))){const seen=await step.do('alerted-'+await digest(alertKey(p)),()=>this.env.CACHE.get(alertKey(p)).then(Boolean));if(!seen)fresh.push(p);}
     watchlist=fresh.slice(0,3);
-    if(!watchlist.length||!scan.complete)return alertOutcome(step,this.env,{mode:'alert',published:0,complete:scan.complete});
+    if(!watchlist.length||!scan.complete)return alertOutcome(step,this.env,{mode:'alert',published:0,complete:scan.complete,reason:!scan.complete?'incomplete_scan':'no_new_recent_qualifying_bets',wallets:scan.scannedWallets,roster:traders.length,positions:scan.positions.length,candidates:scan.candidates.length,postable:scan.candidates.filter(postable).length,fresh:watchlist.length,warnings:scan.warnings.slice(0,5)});
    }
    if(missing.length>historyPending)warnings.push(`${missing.length-historyPending} wallet histories are unavailable or exceeded the background budget.`);
    if(evidence.history.length===0)warnings.push('Trader history has not warmed yet. No wallet can qualify without sufficient prior observations.');
@@ -206,7 +209,7 @@ export class PolysharpWorkflow extends WorkflowEntrypoint{
    // Read final books directly in durable steps. KV negative-cache propagation can itself exceed the 30-second quote limit.
    // At most ten displayed assets / twenty public requests, with three books in flight.
    const leading=rankUnique(assessments).slice(0,job.options.limit),refreshPositions=[...new Map([...leading.map(a=>a.p),...watchlist].map(p=>[p.asset,p])).values()].slice(0,job.options.limit);
-   const refreshAssets=new Set(refreshPositions.map(p=>p.asset)),finalGet=durableGet(step,'final-quote',deadline,publicBudget);
+   const refreshAssets=new Set(refreshPositions.map(p=>p.asset)),finalGet=durableGet(step,'final-quote',deadline,publicBudget,this.env);
    quoteCache.clear();
    await pool(refreshPositions,3,async p=>{try{quoteCache.set(p.asset,await quote(p,finalGet));}catch{}});
    const freshAssessments=[];
@@ -219,7 +222,7 @@ export class PolysharpWorkflow extends WorkflowEntrypoint{
    return job.source==='alert'?alertOutcome(step,this.env,outcome):outcome;
   }catch{
    if(job.source==='verification')return{published:0,incomplete:true,verification:true};
-   if(job.source==='alert')return alertOutcome(step,this.env,{mode:'alert',published:0,incomplete:true});
+   if(job.source==='alert')return alertOutcome(step,this.env,{mode:'alert',published:0,complete:false,incomplete:true,reason:'scan_error'});
    await step.do('send-failure',opts,()=>editReply(job,{content:`☘ /${job.options.ranking==='predictions'?'predictions':'polysharp'} could not finish a complete scan. No picks were promoted. Please try again shortly; public API failures or platform limits may have interrupted this run.`,embeds:[],allowed_mentions:{parse:[]}}));
    return {published:0,incomplete:true};
   }
@@ -245,7 +248,7 @@ async function finishScan({step,env,job,runId,scan,traders,watchlist,heldBack=0,
   const accepted=new Set(quota.accepted),keep=p=>accepted.has(cardId(runId,p));
   rendered=scanReport({...input,bets:rendered.candidates.filter(a=>keep(a.p)),watchlist:rendered.watchlist.filter(keep)});
  }
- if(job.source==='alert'&&!rendered.watchlist.length&&!rendered.candidates.length)return{mode:'alert',published:0,complete:scan.complete};
+ if(job.source==='alert'&&!rendered.watchlist.length&&!rendered.candidates.length)return{mode:'alert',published:0,complete:scan.complete,reason:'price_or_daily_limit',wallets:scan.scannedWallets,roster:traders.length,positions:scan.positions.length,quoteEligible:input.watchlist.length};
  const key=journalKey(runId,job.receivedAt),record=freezeRun({runId,job:{...job,rosterCount:traders.length},scan,watchlist:rendered.watchlist,candidates:rendered.candidates,assessments,quotes,evidenceManifest,payload:rendered.payload,now:snapshotAt});
  const prepared=await step.do('freeze-paper-signal',opts,async()=>{if(new TextEncoder().encode(JSON.stringify(record)).length>850000)throw Error('Frozen signal exceeds safe storage size');const saved=await putPrepared(env.CACHE,key,record);return{payload:saved.payload,preparedAt:saved.preparedAt,entries:saved.entries.map(e=>({kind:e.kind,ranked:!!e.position.sharp,signalAt:job.source==='alert'?alertFlow(e.position,scan.activities?.[e.position.wallet],snapshotAt)?.lastBuy:null,asset:e.position.asset,conditionId:e.position.conditionId,game:e.position.game,quoteAt:e.quote?.quoteAt}))};});
  const settled=new Map(),closes=new Map();
@@ -298,13 +301,13 @@ async function scorecardJob(job,step,env){
 async function observeMarket(job,step,env){
  if(job.kind==='close'){
   await step.sleepUntil('wait-for-pregame-close',job.game+60000);
-  const get=durableGet(step,'closing-observation');let point=null,error=null;
+  const get=durableGet(step,'closing-observation',Infinity,undefined,env);let point=null,error=null;
   try{const j=await get(`https://data-api.polymarket.com/v2/prices-history?token_id=${job.asset}&as_of=${Math.floor(job.game/1000)-1}`);point=(j.data||[]).filter(p=>Number.isFinite(p.resolution_seconds)&&p.resolution_seconds>=0&&p.timestamp*1000>=job.game-15*60000&&(p.timestamp+p.resolution_seconds)*1000<job.game&&p.price>0&&p.price<1).sort((a,b)=>b.timestamp-a.timestamp)[0]||null;}catch{error='Pregame closing observation unavailable';}
   await step.do('save-pregame-close',()=>env.CACHE.put(closeKey(job.asset,job.game),JSON.stringify({asset:job.asset,game:job.game,observedAt:Date.now(),point,error,source:'Polymarket v2 strictly pregame price bucket'})));return{observed:Boolean(point)};
  }
  await step.sleepUntil('wait-for-game-result',job.game+3*3600000);
  for(let attempt=0;attempt<16;attempt++){
-  const get=durableGet(step,'settlement-observation-'+attempt);let resolution;
+  const get=durableGet(step,'settlement-observation-'+attempt,Infinity,undefined,env);let resolution;
   try{const j=await get('https://data-api.polymarket.com/v2/resolutions?condition='+job.conditionId);resolution=j.data?.find(r=>r.condition_id===job.conditionId&&r.status==='resolved'&&Number.isFinite(Date.parse(r.resolved_at))&&Date.parse(r.resolved_at)<=Date.now()&&Array.isArray(r.payouts)&&r.payouts.length>=2&&r.payouts.every(x=>Number.isFinite(x)&&x>=0&&x<=1e6)&&r.payouts.reduce((s,x)=>s+x,0)===1e6);}catch{}
   if(resolution){await step.do('save-market-settlement',()=>env.CACHE.put(settlementKey(job.conditionId),JSON.stringify({conditionId:job.conditionId,status:'resolved',resolvedAt:resolution.resolved_at,payouts:resolution.payouts,observedAt:Date.now(),source:'Polymarket v2 resolution'})));return{settled:true};}
   if(attempt<15)await step.sleep('wait-for-resolution-'+attempt,'12 hours');

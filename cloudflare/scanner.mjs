@@ -80,7 +80,12 @@ export function compact(url,json,conditionIds){
 export async function readPublic(url,conditionIds){
  const u=new URL(url);if((url!==LEADERBOARD&&![DATA,GAMMA,CLOB].includes(u.origin))||u.username||u.password)throw Error('Unapproved data origin');
  const response=await fetch(url,{signal:AbortSignal.timeout(20000),headers:{Accept:'application/json','User-Agent':'LuckSociety-Polysharp/1.0'},credentials:'omit'});
- if(!response.ok)throw Error('Public data HTTP '+response.status);
+ if(!response.ok){
+  const observedAt=Date.now(),retry=response.headers.get('Retry-After'),seconds=Number(retry),date=Date.parse(retry||'');
+  const retryAt=retry!==null&&Number.isFinite(seconds)?observedAt+Math.max(1,seconds)*1000:Number.isFinite(date)?Math.max(observedAt+1000,date):null;
+  const detail=await response.json().catch(()=>null),error=new Error(`Public data HTTP ${response.status} on ${u.pathname}${retryAt?' (retry after '+Math.ceil((retryAt-observedAt)/1000)+'s)':''}`);
+  Object.assign(error,{status:response.status,retryAt,observedAt,code:detail?.code||null,traceId:response.headers.get('x-trace-id')||null});throw error;
+ }
  const value=compact(url,await response.json(),conditionIds);
  if(new TextEncoder().encode(JSON.stringify(value)).length>900000)throw Error('API page exceeds safe Workflow result size');
  if(!Array.isArray(value)&&value&&typeof value==='object')value._fetchedAt=Date.now();

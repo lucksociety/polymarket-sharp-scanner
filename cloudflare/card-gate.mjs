@@ -4,11 +4,23 @@ import {RULES,cardDay,cardId} from './policy.mjs';
 export class CardGate{
  constructor(state){this.storage=state.storage;this.sql=state.storage.sql;
   this.sql.exec('CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, day TEXT NOT NULL, wallet TEXT NOT NULL, asset TEXT NOT NULL, at INTEGER NOT NULL, published INTEGER NOT NULL DEFAULT 0, body TEXT)');
+  this.sql.exec('CREATE TABLE IF NOT EXISTS public_limits (origin TEXT PRIMARY KEY, next_at INTEGER NOT NULL, cooldown_until INTEGER NOT NULL)');
   this.sql.exec('CREATE INDEX IF NOT EXISTS cards_day_wallet ON cards(day,wallet)');
   this.sql.exec('CREATE INDEX IF NOT EXISTS cards_wallet_asset ON cards(wallet,asset,at)');
  }
  async fetch(request){
   const b=await request.json(),path=new URL(request.url).pathname;
+  // Used on a separate Durable Object ID: shared API admission never touches publication quotas.
+  if(path==='/public-slot'||path==='/public-cooldown'){
+   if(b.origin!=='https://data-api.polymarket.com')return new Response('Unsupported origin',{status:400});
+   return Response.json(this.storage.transactionSync(()=>{
+    const now=Date.now(),row=[...this.sql.exec('SELECT * FROM public_limits WHERE origin=?',b.origin)][0]||{next_at:0,cooldown_until:0};
+    const until=path==='/public-cooldown'?Math.max(row.cooldown_until,Number(b.until)||0):row.cooldown_until;
+    const at=Math.max(now,row.next_at,until),next=path==='/public-slot'?at+1000:Math.max(row.next_at,until);
+    this.sql.exec('INSERT OR REPLACE INTO public_limits(origin,next_at,cooldown_until) VALUES(?,?,?)',b.origin,next,until);
+    return {at,cooldownUntil:until};
+   }));
+  }
   if(path==='/reserve'){
    const accepted=this.storage.transactionSync(()=>{
     const day=cardDay(b.at);

@@ -57,7 +57,8 @@ export async function handle(request,env){
  const url=new URL(request.url);
  if(request.method==='GET'&&url.pathname==='/health'){
   const tick=env.CACHE?await env.CACHE.get('watcher/v1/tick','json'):null,completed=env.CACHE?await env.CACHE.get('watcher/v1/completed','json'):null;
-  return json({ok:true,command:'polysharp',ready:Boolean(env.SCANS&&env.CACHE),mode:'paper',signalJournal:true,dashboardRelay:Boolean(env.DASHBOARD_WEBHOOK_URL),cardGate:Boolean(env.CARDS),policy:POLICY,reviewAfter:REVIEW_AFTER,watcher:{intervalMinutes:15,tick,completed,late:!tick?.queued||Date.now()-tick.at>25*60000||!completed||Date.now()-completed.at>40*60000}});
+  const late=!tick?.queued||Date.now()-tick.at>25*60000||!completed||Date.now()-completed.at>40*60000;
+  return json({ok:true,command:'polysharp',ready:Boolean(env.SCANS&&env.CACHE),mode:'paper',signalJournal:true,dashboardRelay:Boolean(env.DASHBOARD_WEBHOOK_URL),cardGate:Boolean(env.CARDS),policy:POLICY,reviewAfter:REVIEW_AFTER,watcher:{intervalMinutes:15,tick,completed,late,healthy:!late&&completed?.complete===true}});
  }
  if(url.pathname==='/scan')return dashboardScan(request,env);
  if(url.pathname==='/alert')return alertScan(request,env);
