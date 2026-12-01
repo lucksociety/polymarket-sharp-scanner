@@ -83,7 +83,8 @@ export async function readPublic(url,conditionIds){
  if(!response.ok){
   const observedAt=Date.now(),retry=response.headers.get('Retry-After'),seconds=Number(retry),date=Date.parse(retry||'');
   const retryAt=retry!==null&&Number.isFinite(seconds)?observedAt+Math.max(1,seconds)*1000:Number.isFinite(date)?Math.max(observedAt+1000,date):null;
-  const detail=await response.json().catch(()=>null),error=new Error(`Public data HTTP ${response.status} on ${u.pathname}${retryAt?' (retry after '+Math.ceil((retryAt-observedAt)/1000)+'s)':''}`);
+  const raw=await response.text(),detail=(()=>{try{return JSON.parse(raw);}catch{return null;}})(),message=String(detail?.error||raw.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ')).slice(0,180);
+  const error=new Error(`Public data HTTP ${response.status} on ${u.pathname}${retryAt?' (retry after '+Math.ceil((retryAt-observedAt)/1000)+'s)':''}${message?' · '+message:''}`);
   Object.assign(error,{status:response.status,retryAt,observedAt,code:detail?.code||null,traceId:response.headers.get('x-trace-id')||null});throw error;
  }
  const value=compact(url,await response.json(),conditionIds);

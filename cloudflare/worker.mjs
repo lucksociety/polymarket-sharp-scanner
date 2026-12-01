@@ -110,6 +110,11 @@ async function warmHistory(step,env,traders,asOf){
 export class PolysharpWorkflow extends WorkflowEntrypoint{
  async run(event,step){
   const job=event.payload;
+  if(job.kind==='transport-check'&&job.source==='verification'){
+   if(!/^0x[0-9a-f]{40}$/.test(job.wallet||''))throw Error('Invalid probe wallet');
+   const get=durableGet(step,'transport-check',Date.now()+120000,undefined,this.env);
+   try{const page=await get('https://data-api.polymarket.com/v2/positions?user='+job.wallet+'&status=OPEN&limit=1000&filter_type=TOKENS&filter_amount=0&sort_by=CURRENT_VALUE');return{ok:true,rows:page.data?.length};}catch(error){return{ok:false,error:error.message};}
+  }
   if(job.kind==='close'||job.kind==='settlement')return observeMarket(job,step,this.env);
   if(job.kind==='scorecard')return scorecardJob(job,step,this.env);
   if(job.kind==='wallet'||job.kind==='quote'){

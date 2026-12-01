@@ -9,9 +9,10 @@ export async function pacedRead(step,env,name,url,conditions,{read,deadline=Infi
  const origin=new URL(url).origin;
  for(let attempt=0;attempt<3;attempt++){
   const label=name+'-attempt-'+attempt;
-  const slot=await step.do(label+'-slot',()=>admission(env,'public-slot',{origin}));
+  const slot=await step.do(label+'-slot',async()=>{const s=await admission(env,'public-slot',{origin});return{...s,delay:Math.max(0,s.at-Date.now())};});
   if(slot.at>deadline||Date.now()>deadline)throw Error('Public API wait exceeded scan deadline');
-  await step.sleepUntil(label+'-pace',slot.at);
+  // Freeze a relative wait with the reservation. A round trip can make an idle slot's timestamp past.
+  if(slot.delay>0)await step.sleep(label+'-pace',Math.max(1000,slot.delay));
   const result=await step.do(label+'-fetch',{retries:{limit:0,delay:'1 second'},timeout:'45 seconds'},async()=>{
    try{return {ok:true,value:await read(url,conditions)};}
    catch(error){return {ok:false,status:error.status||0,message:error.message,code:error.code||null,retryAt:error.retryAt||Date.now()+((error.status===429||error.status===503)?30000:2000)};}

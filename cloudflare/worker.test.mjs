@@ -237,3 +237,9 @@ test('batch admission checks individual failures, tolerates existing IDs, and ch
  h.env.SCANS.createBatch=async()=>({created:[],errors:[]});
  await assert.rejects(h.launchBatch(h.step,h.env,'omitted',jobs.slice(0,1)),/admission incomplete/);
 });
+
+test('authenticated transport diagnostics read one public page without publishing or using a bettor slot',async()=>{
+ const h=harness(async()=>({data:[{}],pagination:{next_cursor:null}})),w=new h.PolysharpWorkflow();w.env=h.env;
+ const r=await w.run({instanceId:'transport-probe',payload:{kind:'transport-check',source:'verification',wallet:'0x'+'a'.repeat(40)}},h.step);
+ assert.deepEqual(r,{ok:true,rows:1});assert.equal(h.created.length,0);assert.equal([...h.values.keys()].some(k=>k.startsWith('signals/')),false);
+});
